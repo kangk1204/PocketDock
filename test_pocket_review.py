@@ -74,6 +74,7 @@ class ReviewTests(TestCase):
         ):
             folder = Path(tmp)
             (folder / "poses.pdbqt").write_bytes(b"example")
+            (folder / "worker.log").write_bytes(b"local paths")
             docking.finish(
                 folder,
                 dict(
@@ -84,6 +85,8 @@ class ReviewTests(TestCase):
                 completed=1,
             )
             self.check_sums(folder / "result.zip")
+            with ZipFile(folder / "result.zip") as archive:
+                self.assertNotIn("worker.log", archive.namelist())
         with (
             patch("library_report.runs.result_rows", return_value=[]),
             patch("library_report.html_report", return_value=b"html"),

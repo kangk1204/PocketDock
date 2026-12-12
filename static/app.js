@@ -117,13 +117,13 @@ function showProgress(job, record) {
     ? "중단 요청됨"
     : job.screen?.stopped && job.status === "complete"
       ? "중단 전 계산 결과 저장 완료"
-      : jobLabels[job.status] || job.status;
+      : job.starting ? "준비 중" : jobLabels[job.status] || job.status;
   const title = runLabel(record) + " · " + label;
   if ($("progressStatus").textContent !== title)
     $("progressStatus").textContent = title;
   const step = stopping
     ? "중단을 요청했습니다. " + job.step
-    : [job.step, job.error].filter(Boolean).join(" · ");
+    : job.starting ? evaluationQueue.startupText(job) : [job.step, job.error].filter(Boolean).join(" · ");
   if ($("progressStep").textContent !== step)
     $("progressStep").textContent = step;
   panel.dataset.status = job.status;

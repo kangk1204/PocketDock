@@ -872,6 +872,7 @@ function setText(id, value) {
 const {panelPercent, durationText} = evaluationQueue;
 const finishClock = new Intl.DateTimeFormat("ko-KR", {hour: "2-digit", minute: "2-digit", hourCycle: "h23"});
 function panelForecast(s) {
+  if (s.starting) return null;
   if (s.status === "queued" && !s.stop)
     return { remaining: "대기 중", detail: "도킹을 시작하면 예상 시간을 계산합니다." };
   if (s.status !== "running" || s.stop || !(s.target > s.processed) || s.step === "패널 결과 정리 중") return null;
@@ -968,10 +969,10 @@ function renderContext(p) {
   setText("runDetails", [conditions, job && "작업 #" + job.slice(0,6)].filter(Boolean).join(" · "));
 }
 function panelFinalizing(s) {
-  return s.status === "running" && (s.step === "패널 결과 정리 중" || (s.target > 0 && s.processed === s.target));
+  return !s.starting && s.status === "running" && (s.step === "패널 결과 정리 중" || (s.target > 0 && s.processed === s.target));
 }
 function pauseStatus(s) {
-  return s.status === "running" && s.step !== "도킹 준비" ? "중단 요청됨 · 현재 화합물 마무리 중" : "일시 중단 요청됨";
+  return !s.starting && s.status === "running" && s.step !== "도킹 준비" ? "중단 요청됨 · 현재 화합물 마무리 중" : "일시 중단 요청됨";
 }
 function updatePauseButton(id, stopping, sending = false) {
   $(id).disabled = Boolean(stopping || sending);
@@ -1014,9 +1015,10 @@ function renderProgress(s) {
   const active = ["loading", "submitting", "queued", "running"].includes(s.status);
   const hasCounts = Number.isInteger(s.processed) && s.target > 0;
   const stopping = active && s.stop;
-  const label = stopping ? pauseStatus(s) : (progressLabels[s.status] || s.status);
+  const label = stopping ? pauseStatus(s) : s.starting ? "준비 중" : (progressLabels[s.status] || s.status);
   const finalizing = panelFinalizing(s);
-  const step = finalizing ? "대상 화합물을 모두 처리했습니다. 결과를 정리하고 있습니다." : s.step;
+  const step = s.starting ? evaluationQueue.startupText(s) :
+    finalizing ? "대상 화합물을 모두 처리했습니다. 결과를 정리하고 있습니다." : s.step;
   dialog.dataset.status = ["rejected", "missing"].includes(s.status) ? "failed" : s.status;
   $("batchNotice").dataset.status = dialog.dataset.status;
   const banner = $("batchNotice");
@@ -1028,7 +1030,7 @@ function renderProgress(s) {
   elapsedSince = active && s.created ? s.created * 1000 : 0;
   updateElapsed();
   const phase = finalizing ? 3 : {
-    submitting: 0, rejected: 0, queued: 0, running: s.step === "도킹 준비" ? 1 : 2,
+    submitting: 0, rejected: 0, queued: 0, running: s.starting || s.step === "도킹 준비" ? 1 : 2,
     paused: s.processed ? 2 : undefined, failed: s.processed ? 2 : undefined, complete: 3,
   }[s.status];
   Array.from($("progressPhases").children).forEach((item, i) => {
@@ -1072,7 +1074,7 @@ function renderProgress(s) {
       bar.removeAttribute("aria-valuetext");
     }
   }
-  if (job && step && step !== lastStep && s.status !== "loading") {
+  if (job && step && !s.starting && step !== lastStep && s.status !== "loading") {
     const entry = node("li");
     entry.append(node("time", new Date().toLocaleTimeString("ko-KR", { hour12: false })), step);
     const events = $("progressEvents");

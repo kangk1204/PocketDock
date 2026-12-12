@@ -565,7 +565,8 @@ class QueueTests(unittest.TestCase):
         jobs.CreateJobObject.side_effect = create
         jobs.QueryInformationJobObject.return_value = {"BasicLimitInformation": {"LimitFlags": 1}}
         with patch.dict(sys.modules, win32api=api, win32job=jobs), \
-                patch.object(worker.os, "name", "nt"), patch.object(worker.threading, "Thread"):
+                patch.object(worker.os, "name", "nt"), patch.object(worker, "isolate_input"), \
+                patch.object(worker.threading, "Thread"):
             for _ in range(2):
                 handle = worker.supervise()
                 jobs.SetInformationJobObject.assert_called_with(
@@ -598,9 +599,10 @@ class QueueTests(unittest.TestCase):
         import psutil
 
         code = """
-import subprocess,sys,time
+import os,subprocess,sys,time
 from evaluation_worker import supervise
 handle = supervise()
+assert os.read(0, 1) == b""
 proc = subprocess.Popen([sys.executable, '-c', 'import time;time.sleep(30)'])
 print(proc.pid, flush=True)
 time.sleep(30)
@@ -621,6 +623,25 @@ time.sleep(30)
                 if child.status() != psutil.STATUS_ZOMBIE:
                     child.kill()
                     self.fail("Worker left a running descendant")
+
+    def test_timeout_is_limited_to_startup(self):
+        import evaluation_worker as worker
+
+        fake = self.root / "evaluation_worker.py"
+        fake.write_text(
+            "import sys,time,pathlib\n"
+            "if sys.argv[2] == 'ready': pathlib.Path(sys.argv[3]).unlink()\n"
+            "time.sleep(1.6)\n"
+        )
+        tree = worker.ProcessTree()
+        self.addCleanup(tree.stop)
+        log = self.root / "worker.log"
+        with patch.object(worker, "ROOT", self.root), patch.object(worker, "STARTUP_LIMIT", 1):
+            with self.assertRaisesRegex(worker.StartupTimeout, "worker.log"):
+                tree.run("workbench", "stuck", log)
+            self.assertIsNone(tree.child)
+            tree.run("workbench", "ready", log, timeout=5)
+            self.assertIsNone(tree.child)
 
     def test_invalid_template_cannot_mix_results_with_input(self):
         from unittest.mock import Mock

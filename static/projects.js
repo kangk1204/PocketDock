@@ -2,7 +2,7 @@
 const $ = id => document.getElementById(id);
 const keyOf = r => r.kind + "/" + r.id;
 const dirty = new Set();
-const states = {running:"진행 중", queued:"대기", complete:"완료", paused:"일시 중단", cancelled:"취소", failed:"실패", no_match:"통과 없음"};
+const states = {starting:"준비 중", running:"진행 중", queued:"대기", complete:"완료", paused:"일시 중단", cancelled:"취소", failed:"실패", no_match:"통과 없음"};
 const modes = {manual:"포켓 지정", auto:"자동 비교", all:"전체 비교", full:"전수 도킹", diverse:"다양성 표본", hierarchy:"계층 탐색"};
 const typeName = r => r.archive ? "이전 라이브러리" : r.kind === "library" ? "라이브러리" : "워크벤치";
 const target = r => [...new Set([r.gene?.split(" ")[0], r.acc].filter(Boolean))].join(" · ");
@@ -120,7 +120,7 @@ function showStatus(r, card) {
   card.querySelector(".meta").textContent = info(r) + (r.context_review ?
     " · 원본 구조 확인 권장" + (r.kind === "library" ? " "+r.context_review+"종" : "") : "");
   const link = card.querySelector(".note-head a");
-  const active = ["running", "queued"].includes(state);
+  const active = ["starting", "running", "queued"].includes(state);
   link.textContent = r.archive ? "이전 기록 보기" : active ? "진행 상황 보기" :
     state === "complete" ? "결과 보기" : "기록 보기";
   link.href = (r.archive ? "/library?archive=" : r.kind === "library" ? "/library?run=" : "/?run=") + encodeURIComponent(r.id);
@@ -224,7 +224,7 @@ window.addEventListener("pageshow", e => { if (e.persisted) refreshRecords(); })
 refreshRecords();
 document.addEventListener("queuestatuschange", ({detail}) => {
   const before = live;
-  live = new Map(detail.map(item => [keyOf(item), item.running ? "running" : "queued"]));
+  live = new Map(detail.map(item => [keyOf(item), item.starting ? "starting" : item.running ? "running" : "queued"]));
   for (const {r,card} of rows) if (card && live.has(keyOf(r))) showStatus(r,card);
   if (before && (live.size !== before.size || [...before.keys()].some(key => !live.has(key)))) {
     refreshRecords();

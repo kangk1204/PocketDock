@@ -10,8 +10,16 @@ from threading import Condition, RLock, Thread
 from uuid import uuid4
 
 from execution_settings import Preferences
+from evaluation_worker import STARTUP_LIMIT
 
 log = logging.getLogger(__name__)
+
+
+def startup_progress(started, now):
+    """The dispatcher owns the slot, but the engine has not started the job."""
+    elapsed = max(0, int(now - started)) if started else 0
+    return dict(starting=True, startup_seconds=elapsed, startup_limit=STARTUP_LIMIT,
+                step="계산 도구 불러오는 중" if elapsed < 20 else "계산 도구 시작 지연")
 
 
 @dataclass
@@ -259,7 +267,7 @@ class EvaluationQueue:
             return
         with self.lock:
             if self.active == (kind, job):
-                data.update(status="running", step="계산 준비 중")
+                data.update(status="running", **startup_progress(self.started(self.active), time.time()))
             else:
                 data["ticket"] = self.ticket(kind, job)
 

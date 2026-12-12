@@ -290,6 +290,8 @@ def finish(folder, manifest, **summary):
     with ZipFile(folder / "result.zip", "w", ZIP_DEFLATED) as z:
         hashes = []
         for p in sorted(folder.iterdir()):
+            if p.name == "worker.log":
+                continue  # Startup diagnostics may contain local installation paths.
             if (
                 p.suffix in (".smi", ".sdf", ".pdbqt", ".pdb", ".log", ".conf", ".csv")
                 or p.name == "result.json"

@@ -509,3 +509,27 @@ test("After a partial repeat only failed targets are editable and a submitted al
   assert.equal(new Set(calls.map(x=>x.request_id)).size,1);
   assert.deepEqual(errors,[]);
 });
+
+test("Startup and calculation use distinct states while the next panel waits", async t => {
+  const {page, jobs, queue, errors} = await fixture(t);
+  const active = jobs[2];
+  Object.assign(active, {status:"running", running:true, starting:true, startup_seconds:24,
+    startup_limit:90, step:"계산 도구 시작 지연", cpu:6});
+  queue.items = [active, jobs[1]];
+  await page.goto(base + "/?run=" + active.id);
+  const panel = page.locator("#progressPanel");
+  const row = panel.locator(".eval-item").first();
+  await row.waitFor();
+  assert.equal(await row.locator(".eval-rank").textContent(), "준비 중");
+  assert.match(await row.innerText(), /준비 24초/);
+  assert.doesNotMatch(await row.innerText(), /실행 대기|계산 중|CPU 6개/);
+  assert.match(await panel.locator(".eval-summary").innerText(), /준비 중 1건 · 대기 1건/);
+  assert.match(await panel.locator("#progressStep").innerText(), /90초/);
+  assert.equal(await panel.locator(".eval-item").nth(1).locator(".eval-cancel").count(), 1);
+  Object.assign(active, {starting:false, step:"도킹 중", phase:"dock"});
+  await page.evaluate(() => document.dispatchEvent(new Event("settingschange")));
+  await row.locator(".eval-rank").getByText("계산 중").waitFor();
+  await panel.locator("#progressStep").getByText("도킹 중").waitFor();
+  assert.match(await row.innerText(), /CPU 6개/);
+  assert.deepEqual(errors, []);
+});

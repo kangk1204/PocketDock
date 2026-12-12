@@ -211,6 +211,48 @@ class QueueEdges(unittest.TestCase):
                     self.assertEqual(result["status"], "running")
                     self.assertFalse(result.get("ticket"))
 
+    def test_waiting_startup_and_calculation_agree_across_views(self):
+        self.enterContext(patch.object(runs, "property_reference", return_value={}))
+        job = self.work()
+        panel = self.panel("queued")
+        self.queue.submit("library", panel.hex, lambda: None)
+        for kind, ident, status in [
+            ("workbench", job, app.status), ("library", panel, self.api["load"])
+        ]:
+            with self.subTest(kind=kind), self.queue.lock, patch.object(self.queue, "started", return_value=100), patch("time.time", return_value=127):
+                self.queue.active = (kind, ident.hex)
+                rows = app.evaluations()["items"]
+                active, = [r for r in rows if r["running"]]
+                waiting, = [r for r in rows if not r["running"]]
+                self.assertFalse(waiting.get("starting"))
+                detail = status(ident)
+                for record in (active, detail):
+                    self.assertTrue(record["starting"])
+                    self.assertEqual(record["step"], "계산 도구 시작 지연")
+                    self.assertEqual(record["startup_seconds"], 27)
+                if kind == "workbench":
+                    app.state(app.JOBS / ident.hex, "running", "도킹")
+                else:
+                    runs.transition(ident.hex, "running", "도킹")
+                active, = [r for r in app.evaluations()["items"] if r["running"]]
+                self.assertFalse(active.get("starting"))
+                self.assertEqual(active["step"], status(ident)["step"])
+                self.queue.active = None
+
+    def test_startup_expiry_protects_following_panel(self):
+        from evaluation_worker import StartupTimeout
+        job = self.work()
+        panel = self.panel("queued")
+        self.queue.submit("library", panel.hex, lambda: None)
+        self.queue.after = self.service.finish
+        with self.queue.lock:
+            self.queue.paused = ""
+            self.service.finish("workbench", job.hex, 0, StartupTimeout("시작 지연"))
+            self.assertTrue(self.queue.paused)
+            self.assertEqual(app.status(job)["status"], "failed")
+            self.assertEqual(runs.getjob(panel.hex)["status"], "queued")
+            self.assertTrue(self.queue.ticket("library", panel.hex))
+
     def test_concurrent_cancel_is_idempotent_and_stale_order_does_not_apply(self):
         jobs = [self.work() for _ in range(3)]
         rev = self.queue.revision

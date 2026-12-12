@@ -1,14 +1,31 @@
 """Run each evaluation in a process tree owned by the local server."""
 
+import faulthandler
 import os
 import signal
 import subprocess
 import sys
 import threading
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from runtime_paths import DATA, ROOT, VERSION
+
+
+STARTUP_LIMIT = 90
+
+
+class StartupTimeout(RuntimeError):
+    pass
+
+
+def isolate_input():
+    """Reserve the server pipe for the shutdown guard, including during imports."""
+    pipe = os.dup(0)
+    with open(os.devnull, "rb") as empty:
+        os.dup2(empty.fileno(), 0)
+    return pipe
 
 
 def supervise():
@@ -33,28 +50,37 @@ def supervise():
     else:
         handle = None
 
+    pipe = isolate_input()
+
     def watch_parent():
         # The pipe is held open by the server, including when its browser is closed.
         try:
-            os.read(0, 1)
-        except OSError:
-            pass  # A broken server pipe is also a shutdown signal.
-        if os.name == "nt":
-            os._exit(1)
-        os.killpg(os.getpgrp(), signal.SIGKILL)
+            if os.name == "nt":
+                # A blocking CRT read can hold a descriptor lock during DLL startup.
+                import msvcrt
+                import win32file
+
+                win32file.ReadFile(msvcrt.get_osfhandle(pipe), 1)
+            else:
+                os.read(pipe, 1)
+        finally:
+            # EOF, a broken pipe or a failed guard must all end the process tree.
+            if os.name == "nt":
+                os._exit(1)
+            os.killpg(os.getpgrp(), signal.SIGKILL)
 
     threading.Thread(target=watch_parent, daemon=True).start()
     return handle
 
 
-def worker_error(log, code):
+def log_hint(log):
     location = log
     if os.name == "nt" and "LOCALAPPDATA" in os.environ:
         local = Path(os.environ["LOCALAPPDATA"])
         if log.is_relative_to(local):
             location = Path("%LOCALAPPDATA%") / log.relative_to(local)
     hint = "Windows 키 + R을 누르고 아래 경로를 붙여 넣으세요." if os.name == "nt" else "아래 로그 파일을 확인하세요."
-    return f"계산 프로세스가 중단되었습니다(종료 코드 {code}). {hint}\n{location}"
+    return f"{hint}\n{location}"
 
 
 class ProcessTree:
@@ -64,12 +90,18 @@ class ProcessTree:
         self.stopped = False
 
     def run(self, kind, job, log, timeout=None):
+        with TemporaryDirectory() as directory:
+            gate = Path(directory) / "starting"
+            gate.touch()
+            self._run(kind, job, log, timeout, gate)
+
+    def _run(self, kind, job, log, timeout, gate):
         with self.lock:
             if self.stopped:
                 return
             with log.open("w") as stream:
                 child = subprocess.Popen(
-                    [sys.executable, str(ROOT / "evaluation_worker.py"), kind, job],
+                    [sys.executable, str(ROOT / "evaluation_worker.py"), kind, job, str(gate)],
                     cwd=ROOT,
                     stdout=stream,
                     stderr=subprocess.STDOUT,
@@ -85,9 +117,23 @@ class ProcessTree:
                 )
             self.child = child
         try:
-            code = child.wait(timeout=timeout)
+            limit = STARTUP_LIMIT if timeout is None else min(STARTUP_LIMIT, timeout)
+            try:
+                code = child.wait(timeout=limit)
+            except subprocess.TimeoutExpired:
+                # Exactly one process can remove this file. A slow import cannot
+                # start work after expiry, and actual calculations keep their budget.
+                try:
+                    gate.unlink()
+                except FileNotFoundError:
+                    code = child.wait(timeout=None if timeout is None else timeout - limit)
+                else:
+                    raise StartupTimeout(
+                        f"계산 도구를 {limit}초 안에 불러오지 못했습니다. "
+                        f"{log_hint(log)}"
+                    ) from None
             if code and not self.stopped:
-                raise RuntimeError(worker_error(log, code))
+                raise RuntimeError(f"계산 프로세스가 중단되었습니다(종료 코드 {code}). {log_hint(log)}")
         finally:
             with self.lock:
                 self._terminate(child)
@@ -115,20 +161,21 @@ class ProcessTree:
 def check_worker(folder=DATA):
     """Exercise the installed process and shutdown guard before accepting work."""
     log = folder / "worker-check.log"
-    ProcessTree().run("check", VERSION, log, timeout=30)
+    ProcessTree().run("check", VERSION, log)
     output = log.read_text(encoding="utf-8", errors="replace").splitlines()
     if f"PocketDock worker {VERSION}" not in output:
         raise RuntimeError(f"계산 프로세스의 시작을 확인하지 못했습니다. {log}")
 
 
 if __name__ == "__main__":
-    kind, job = sys.argv[1:]
+    kind, job, gate = sys.argv[1:]
     if os.name != "nt" and os.getpgrp() != os.getpid():
         raise SystemExit("Start via PocketDock")
+    print(f"PocketDock {VERSION} {kind} starting", flush=True)
+    faulthandler.dump_traceback_later(30)
     containment = supervise()
-    if kind == "check":
-        print(f"PocketDock worker {VERSION}", flush=True)
-    elif kind in ("report-library", "report-workbench"):
+    print("Shutdown guard ready. Loading calculation modules.", flush=True)
+    if kind in ("report-library", "report-workbench"):
         import psutil
 
         try:
@@ -137,15 +184,23 @@ if __name__ == "__main__":
             pass
         import app
         import analysis_reports
-
-        analysis_reports.render(kind.removeprefix("report-"), job, app.saved_view)
     elif kind == "library":
         import library_runs
-
-        library_runs.run(job)
     else:
         import docking
+        if kind == "check":
+            import library_runs
 
+    faulthandler.cancel_dump_traceback_later()
+    Path(gate).unlink()
+    print(f"PocketDock worker {VERSION}", flush=True)
+    if kind == "check":
+        raise SystemExit(0)
+    if kind in ("report-library", "report-workbench"):
+        analysis_reports.render(kind.removeprefix("report-"), job, app.saved_view)
+    elif kind == "library":
+        library_runs.run(job)
+    else:
         folder = docking.JOBS / job
         try:
             docking.run(folder)

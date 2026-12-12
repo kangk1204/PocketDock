@@ -28,7 +28,7 @@ import projects
 import repeat_api
 from catalog import DB, ROOT, connect
 from docking import JOBS, parse_sdf, parse_smiles, read_state, state, vina_percent
-from evaluation_queue import EvaluationQueue
+from evaluation_queue import EvaluationQueue, startup_progress
 from execution_service import ExecutionService, read_job
 from execution_settings import Preferences
 from interactions import contact_report
@@ -203,9 +203,13 @@ def evaluations():
                     progress = {}
                     stopping = (JOBS / job / "cancel").exists()
                     seconds = service.estimate_job(dict(req, cpu=cpu), started if running else 0)
-                if running and record["status"] == "complete":
+                progress["step"] = record["step"]
+                if running and record["status"] == "queued":
+                    progress.update(startup_progress(started, now))
+                    seconds = None
+                elif running and record["status"] == "complete":
                     # The worker still owns this slot while handing off its result.
-                    record = {"step": "결과 정리 중"}
+                    progress["step"] = "결과 정리 중"
                     seconds = None
                 elif record["status"] not in ("running", "queued"):
                     continue
@@ -218,7 +222,7 @@ def evaluations():
                                   mode=req.get("strategy") if kind == "library" else req.get("mode", "manual"),
                                   pocket=req.get("pocket"),
                                   gene=(row[0] if row else None) or acc, cpu=cpu, running=running,
-                                  seconds=seconds, stopping=stopping, step=record["step"], **progress))
+                                  seconds=seconds, stopping=stopping, **progress))
             except (OSError, KeyError, ValueError, TypeError, AttributeError, OverflowError):
                 # Keep the slot and ticket visible so a single broken input cannot
                 # hide the rest of the queue or shift another job into its place.

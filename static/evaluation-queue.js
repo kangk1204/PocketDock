@@ -231,12 +231,18 @@ const evaluationQueue = (() => {
     return fields.join(" · ");
   }
 
+  function startupText(item) {
+    const elapsed = item.startup_seconds || 0;
+    const timing = elapsed < 20 ? "계산은 아직 시작되지 않았습니다." :
+      item.startup_limit + "초 안에 준비되지 않으면 이 작업을 종료하고 오류를 표시합니다.";
+    return item.step + " · " + elapsed + "초 경과. " + timing;
+  }
   function queueState({items, paused, night_wait}) {
     const active = items.find(x => x.running);
     const waiting = items.length - Number(!!active);
     const info = paused ? (active ? "중단 준비 중" : "일시 중단") :
       night_wait ? (active ? "야간 종료 준비 중" : "야간 시작 대기") :
-      active ? "계산 중 1건" : items.length ? "시작 준비 중" : "대기 없음";
+      active?.starting ? "준비 중 1건" : active ? "계산 중 1건" : items.length ? "시작 준비 중" : "대기 없음";
     return {active, waiting, status: items.length ? info + " · 대기 " + waiting + "건" : info};
   }
   function renderBar(data) {
@@ -351,7 +357,7 @@ const evaluationQueue = (() => {
       number.textContent = i+1;
       const next = !item.running && rank === 1 && !paused && !data.night_wait;
       row.classList.toggle("is-next",next);
-      badge.textContent = item.stopping ? "중단 요청" : item.running ? "계산 중" : next ? "다음" : "대기";
+      badge.textContent = item.stopping ? "중단 요청" : item.starting ? "준비 중" : item.running ? "계산 중" : next ? "다음" : "대기";
       copy.querySelector(".eval-title").textContent = label(item);
       if (item.running && item.target) {
         const bar = row.querySelector("progress") || element("progress","eval-progress");
@@ -374,10 +380,11 @@ const evaluationQueue = (() => {
         parts.push(item.running ? panelPercent(item.processed, item.target) + " · " + item.processed + "/" + item.target + "종" : item.target + "종");
       }
       if (item.unavailable) parts.push("작업 정보 확인 필요");
+      else if (item.starting) parts.push("준비 " + item.startup_seconds + "초 경과");
       else parts.push(item.seconds == null ? "예상 시간 확인 중" : durationText(item.seconds) + (item.running ? " 남음" : " 소요"));
       meta.replaceChildren(element("strong","",parts.join(" · ")));
       if (!item.unavailable) {
-        if (item.running) meta.append(element("div","eval-step",item.step + " · CPU " + item.cpu + "개"));
+        if (item.running) meta.append(element("div","eval-step",item.step + (item.starting ? "" : " · CPU " + item.cpu + "개")));
         if (!isCurrent) meta.append(element("span","eval-open","진행 상황 보기 ›"));
       }
       if (list.children[i] !== row) list.insertBefore(row,list.children[i] || null);
@@ -403,7 +410,8 @@ const evaluationQueue = (() => {
         if (stamp !== revision) return;
         const previous = latest;
         latest = data;
-        if (!previous || previous.revision !== data.revision)
+        if (!previous || previous.revision !== data.revision ||
+            previous.items.some(i => i.starting) !== data.items.some(i => i.starting))
           document.dispatchEvent(new CustomEvent("queuestatuschange", {detail:data.items}));
         const {items} = data;
         for (const key of selected) if (!items.some(x=>x.ticket===key && !x.running)) selected.delete(key);
@@ -435,7 +443,7 @@ const evaluationQueue = (() => {
   document.addEventListener("visibilitychange",refresh);
   window.addEventListener("pageshow", e => { if (e.persisted) refresh(); });
   refresh();
-  return {refresh, cancel, panelPercent, durationText, watch(id) {
+  return {refresh, cancel, panelPercent, durationText, startupText, watch(id) {
     const key = id ? (document.body.classList.contains("library-page") ? "library/" : "workbench/") + id : null;
     if (current === key) return;
     current = key;

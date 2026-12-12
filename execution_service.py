@@ -12,7 +12,7 @@ from fastapi import HTTPException
 
 import library_runs as runs
 from docking import JOBS, read_state, state
-from evaluation_worker import ProcessTree
+from evaluation_worker import ProcessTree, StartupTimeout
 from execution_settings import Usage, available
 from runtime_paths import DATA
 
@@ -266,6 +266,8 @@ class ExecutionService:
 
     def finish(self, kind, job, started, error):
         message = str(error or "작업이 예기치 않게 끝났습니다.")[:500]
+        if isinstance(error, StartupTimeout) and len(self.queue.snapshot()) > 1:
+            self.queue.pause("시작 지연으로 다음 작업을 보류했습니다")
         if kind == "library":
             try:
                 row = runs.getjob(job)
