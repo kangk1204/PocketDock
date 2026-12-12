@@ -656,3 +656,6 @@ body:has(#batchDialog[open]) #batchNotice { display: none; }
 #smartReasons { max-height: 12rem; overflow: auto; padding-left: 20px; line-height: 1.7; }
 #smartExclusions summary { cursor:pointer; color:#145f54; }
 #libDockSetup > div + .fields { margin-top:16px; }
+
+.pose-legend span:nth-child(4)::before { background:#e34242 }
+.pose-legend span:nth-child(5)::before { background:#4263ed }

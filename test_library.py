@@ -195,12 +195,14 @@ class LibraryTests(unittest.TestCase):
             manifest = {
                 "pocket": winner,
                 "geometry": {"selection": [{"resi": 2}]},
-                "comparison": {"completed": 2, "top": [winner, {"id": 9}]},
+                "accession": "P00533",
+                "comparison": {"completed": 2, "top": [winner, {"id": 9, "energy": -5.0}]},
             }
             for cid in ("first", "second"):
                 view = {
                     "structure": "receptor B",
-                    "pose": cid,
+                    "pocket_id": 9,
+                    "pose": "REMARK VINA RESULT: -5.0\n" + cid,
                     "selection": [{"resi": 19}],
                 }
                 (work / "candidate_views/9.json").write_text(json.dumps(view))
@@ -210,7 +212,7 @@ class LibraryTests(unittest.TestCase):
                 )
             for cid in ("first", "second"):
                 alt = json.loads((root / (cid + ".views.json")).read_text())["9"]
-                self.assertEqual(alt["pose"], cid)
+                self.assertEqual(alt["pose"], "REMARK VINA RESULT: -5.0\n" + cid)
                 self.assertEqual(alt["selection"], [{"resi": 19}])
                 self.assertEqual(
                     (root / (alt["protein_sha256"] + ".pdb")).read_text(), "receptor B"

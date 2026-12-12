@@ -24,3 +24,9 @@ Windows 11 x64용입니다. 설치 파일에 전자서명이 없으며 Windows�
 ## English
 
 Unsigned Windows x64 self-extracting test build. Windows runtime verification is pending. Follow your institution's software policy and check the SHA-256 digest before use. Extract the ZIP, read QuickStart-EN.pdf and enter Y in the setup window. Start PocketDock RC from the desktop or open PocketDock.cmd in the installation directory. Back up %LOCALAPPDATA%\PocketDock\data after stopping the server. Removing the application directory and shortcut retains user data. The offline example is supplied separately. Compare scores within the same structure and pocket.
+
+## 3D 포즈 보기
+
+표에서 화합물을 선택한 뒤 **리간드 중심**과 **전체 구조**로 위치를 비교하세요. 단백질과 잔기를 개별적으로 숨기거나 **표면**에서 선택한 포켓 잔기의 윤곽을 볼 수 있습니다. **크게 보기**는 Esc로 닫습니다.
+
+포켓 아래 숫자는 각 잔기와 리간드 사이에서 가장 가까운 두 중원자의 거리입니다. 5 Å 안에 있는 잔기를 최대 6개까지 표시합니다. 거리를 누르면 해당 위치를 확대합니다. 거리만으로 수소 결합이나 결합력을 판단할 수 없습니다.

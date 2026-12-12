@@ -384,7 +384,16 @@ function resetMembers() {
   updateMemberNavigation(true);
 }
 let targetRev = 0;
-async function lookupTarget(level) {
+let manualTarget;
+function reviewSelection() {
+  const single = $("siteMode").value === "single";
+  const pocket = $("pockets").value;
+  if (single && pocket) manualTarget = {
+    acc: accession(), structure: $("structures").value, pocket,
+  };
+  showPocketReview(accession(), pocket);
+}
+async function lookupTarget(level, recommendation) {
   showPocketReview();
   const v = ++targetRev;
   ++estimateRev;
@@ -407,11 +416,22 @@ async function lookupTarget(level) {
       if (v !== targetRev) return;
       $("targetHits").replaceChildren(
         ...data.map(r => {
-          const option = opt(r.acc, (r.pdb ? "PDB " + r.pdb.toUpperCase() + " · " : "") + r.genes + " · " + r.acc);
+          const option = opt(r.acc, r.genes + " · " + r.acc);
           if (r.pdb) option.dataset.pdb = r.pdb;
           return option;
         }),
       );
+      if (data.length > 1 && data.some(r => r.pdb)) {
+        const prompt = opt("", "표적 단백질을 선택하세요");
+        prompt.disabled = true;
+        $("targetHits").prepend(prompt);
+        $("targetHits").selectedIndex = 0;
+        setText("targetMessage", "이 PDB 구조에는 여러 단백질이 있습니다. 표적을 선택하세요.");
+        $("planMode").value = "custom";
+        $("siteMode").value = "single";
+        $("siteMode").onchange();
+        return;
+      }
     }
     const acc = accession();
     const pdb = !$("preset").value && $("targetHits").selectedOptions[0]?.dataset.pdb;
@@ -444,14 +464,15 @@ async function lookupTarget(level) {
       }
       return;
     }
+    const saved = manualTarget?.acc === acc ? manualTarget : null;
     if (level <= 1) {
       const data = await fetch("/api/structures/" + acc).then((r) => r.json());
       if (v !== targetRev) return;
       $("structures").replaceChildren(
         ...data.map((r) => opt(r.kind + "/" + r.sid, r.kind + " · " + r.sid)),
       );
-      const preset = pdb ? "PDB/" + pdb : $("preset").selectedOptions[0]?.dataset.structure;
-      if (pdb && !data.some(r => r.kind + "/" + r.sid === preset)) {
+      const preset = saved?.structure ?? (pdb ? "PDB/" + pdb : $("preset").selectedOptions[0]?.dataset.structure);
+      if (preset && !data.some(r => r.kind + "/" + r.sid === preset)) {
         $("structures").replaceChildren();
         throw Error("선택한 PDB 구조를 찾지 못했습니다.");
       }
@@ -469,6 +490,13 @@ async function lookupTarget(level) {
       ...data.map((r) => opt(r.id, r.method + " · " + r.label)),
     );
     if (!data.length) setText("siteReason", "이 구조에서 확인된 포켓이 없습니다. 다른 구조를 선택하세요.");
+    const wanted = recommendation?.pocket ?? (level <= 1 ? saved?.pocket : null);
+    if (wanted != null) {
+      $("pockets").value = String(wanted);
+      if (!$("pockets").value) throw Error("선택한 포켓을 찾지 못했습니다. 포켓을 다시 선택하세요.");
+      if (recommendation) setText("siteReason", smartSiteName(recommendation) + " · " + smartEvidence(recommendation));
+      return;
+    }
     const presetPocket = Number($("preset").value.split(":")[1]);
     if (level <= 1 && data.some((r) => r.id === presetPocket))
       $("pockets").value = presetPocket;
@@ -476,7 +504,7 @@ async function lookupTarget(level) {
     if (v === targetRev) error(e);
   } finally {
     if (v === targetRev) {
-      if ($("siteMode").value !== "auto") showPocketReview(accession(), $("pockets").value);
+      if ($("siteMode").value !== "auto") reviewSelection();
       estimate();
     }
   }
@@ -621,7 +649,7 @@ function posePlaceholder(message) {
   $("posePlaceholder").textContent = message;
   $("posePlaceholder").hidden = !message;
   $("poseLegend").hidden = !!message;
-  $("refocusPose").hidden = !!message;
+  setPoseVisible(!message);
 }
 async function pose(r, candidate, representative) {
   const rev = ++viewRev, id = job;
@@ -836,6 +864,36 @@ function updateElapsed() {
     minutes + "분 " + String(seconds % 60).padStart(2, "0") + "초");
 }
 setInterval(() => { if (elapsedSince) updateElapsed(); }, 1000);
+function validationText(d) {
+  const policy = d.policy || "버전 미기록";
+  const percent = n => Number((100 * n).toFixed(1)) + "%";
+  const parts = [
+    "계층 탐색 재현 · " + policy,
+    d.panel + "종 중 " + d.budget + "종 탐색 (" + percent(d.budget / d.panel) + ")",
+  ];
+  if (d.budget >= d.panel || !d.runs?.length)
+    return parts.concat("탐색 범위를 줄인 효과는 평가할 수 없습니다.").join(" · ");
+  const series = key => d.runs.map(r => percent(r[key])).join(" / ");
+  parts.push("상위 " + d.top + "종 회수율 " + series("recall"));
+  if (d.summary) {
+    const stats = d.summary.recall;
+    parts.push(d.runs.length + "회 평균 " + percent(stats.mean) +
+      " · 표준편차 " + (stats.sd * 100).toFixed(1) + "%p · 최저 " + percent(stats.worst));
+  }
+  if (d.valid != null) parts.push("유효 점수 " + d.valid + "/" + d.panel + "종 (최소 " + d.min_valid + "종)");
+  if (d.panel !== 500) parts.push("참고값 · 검증 기준은 500종");
+  else if (d.valid < d.min_valid) parts.push("유효 점수 부족");
+  else if (d.top !== 25) parts.push("상위 후보 수 부족");
+  else parts.push(d.passed ? "이 포켓 기준 통과" : "상위 후보 회수율 기준 미달");
+  parts.push("무작위 대조 " + series("random_recall"),
+    "다양성 대조 " + percent(d.runs[0].diversity_recall), "상위 골격 회수 " + series("scaffold_recall"));
+  if (d.runs[0].full_seconds > 0) {
+    const seconds = d.runs.reduce((total, run) => total + run.hierarchy_seconds, 0) / d.runs.length;
+    parts.push("화합물별 기록 시간 합계 기준 전수 " +
+      durationText(d.runs[0].full_seconds) + " / 계층 탐색 재현 평균 " + durationText(seconds));
+  }
+  return parts.join(" · ");
+}
 function renderContext(p) {
   const context = p ? [
     targetName(p.accession),
@@ -1074,36 +1132,7 @@ async function poll(openWhenActive = false) {
   $("excelLink").href = "/api/library/runs/" + id + "/results.xlsx";
   $("csvLink").href = "/api/library/runs/" + id + "/results.csv";
   const d = s.validation;
-  $("validation").textContent = d
-    ? "전수 대비 30% 예산 회수율 " +
-      d.runs.map((r) => Math.round(r.recall * 100) + "%").join(" / ") +
-      " · 무작위 대조 " +
-      d.runs.map((r) => Math.round(r.random_recall * 100) + "%").join(" / ") +
-      " · 다양성 대조 " +
-      Math.round(d.runs[0].diversity_recall * 100) +
-      "% · 상위 골격 회수 " +
-      d.runs
-        .map((r) => Math.round(r.scaffold_recall * 100) + "%")
-        .join(" / ") +
-      " · " +
-      (d.panel < 500
-        ? "소규모 참고값"
-        : d.passed
-          ? "이 포켓 기준 통과"
-          : "상위 후보 회수율 기준 미달")
-    : "";
-  if (d?.summary) {
-    const stats = d.summary.recall;
-    $("validation").textContent += " · 5회 평균 " + (stats.mean * 100).toFixed(1) +
-      "% · 표준편차 " + (stats.sd * 100).toFixed(1) + "%p · 최저 " + Math.round(stats.worst * 100) + "%";
-  }
-  if (d) $("validation").textContent += d.valid == null ? "" :
-    " · 유효 점수 " + d.valid + "/" + d.panel + "종 (최소 " + d.min_valid + "종)";
-  if (d?.runs?.[0]?.full_seconds > 0) {
-    const seconds = d.runs.reduce((total, run) => total + run.hierarchy_seconds, 0) / d.runs.length;
-    $("validation").textContent += " · 화합물별 기록 시간 합계 기준 전수 " +
-      durationText(d.runs[0].full_seconds) + " / 계층 탐색 재현 평균 " + durationText(seconds);
-  }
+  $("validation").textContent = d ? validationText(d) : "";
   if (s.activity?.endpoint) {
     const a = s.activity;
     $("validation").textContent +=
@@ -1181,6 +1210,12 @@ function debounce(f, ms) {
 }
 $("libForm").onsubmit = (e) => {
   e.preventDefault();
+  if ($("siteMode").value === "single" &&
+      (manualTarget?.acc !== accession() || manualTarget?.structure !== $("structures").value ||
+       manualTarget?.pocket !== $("pockets").value)) {
+    setText("targetMessage", "선택한 구조와 포켓을 다시 확인하세요.");
+    return;
+  }
   if (!busy && !submitting && !$("libLaunch").disabled)
     submit(
       JSON.parse(recall("pd.library.pending") || "null") || {
@@ -1208,7 +1243,7 @@ for (const k of ["strategy", "budget", "branch", "intensity"])
 $("pockets").onchange = () => {
   ++targetRev;
   setText("siteReason", "");
-  showPocketReview(accession(), $("pockets").value);
+  reviewSelection();
   estimate();
 };
 $("retrySmart").onclick = () => lookupTarget(1);
@@ -1224,13 +1259,15 @@ $("siteMode").onchange = () => {
   lookupTarget(1);
 };
 $("preset").onchange = () => {
+  manualTarget = null;
   $("customTarget").hidden = !!$("preset").value;
   $("siteReason").textContent = "";
   if (!$("preset").value) lookupTarget(0);
   else lookupTarget(1);
 };
-const searchLibraryTarget = debounce(() => lookupTarget(0), 250);
+const searchLibraryTarget = debounce(() => { if (!$("preset").value) lookupTarget(0); }, 250);
 $("libProtein").oninput = () => {
+  manualTarget = null;
   showPocketReview();
   setText("targetMessage", "");
   ++targetRev;
@@ -1247,29 +1284,25 @@ $("recommendSite").onclick = async () => {
   const a = accession(),
     serial = ++targetRev;
   if (!a) return;
+  ++estimateRev;
+  $("libLaunch").disabled = true;
   $("recommendSite").disabled = true;
   $("siteReason").textContent = "구조 품질과 포켓 잔기를 확인하는 중";
   try {
     const chosen = await api("/recommended/" + encodeURIComponent(a));
     if (serial !== targetRev) return;
-    $("structures").value = chosen.kind + "/" + chosen.sid;
-    await lookupTarget(2);
-    if (
-      targetRev !== serial + 1 ||
-      a !== accession() ||
-      $("structures").value !== chosen.kind + "/" + chosen.sid
-    )
-      return;
-    $("pockets").value = chosen.pocket;
-    setText("siteReason", smartSiteName(chosen) + " · " + smartEvidence(chosen));
-    await estimate();
+    const structure = chosen.kind + "/" + chosen.sid;
+    if (!Array.from($("structures").options).some(o => o.value === structure))
+      throw Error("추천 구조를 목록에서 찾지 못했습니다.");
+    $("structures").value = structure;
+    await lookupTarget(2, chosen);
   } catch (e) {
-    if (serial === targetRev) $("siteReason").textContent = e.message;
+    if (serial === targetRev) { $("siteReason").textContent = e.message; estimate(); }
   } finally {
     $("recommendSite").disabled = false;
   }
 };
-$("targetHits").onchange = () => lookupTarget(1);
+$("targetHits").onchange = () => { manualTarget = null; lookupTarget(1); };
 $("structures").onchange = () => lookupTarget(2);
 $("resultPocket").onchange = $("resultScope").onchange = () => {
   roff = 0;

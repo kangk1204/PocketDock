@@ -1,6 +1,8 @@
 """Compare actual Vina runs for one ligand and preserve its best completed pose."""
 
 import csv
+import hashlib
+import re
 import json
 import shutil
 import subprocess
@@ -121,6 +123,36 @@ def structure_title(row):
     block = gemmi.cif.read(str(path)).sole_block()
     value = block.find_value("_struct.title")
     return gemmi.cif.as_string(value) if value else row["sid"]
+
+
+def candidate_identity(folder, accession, entry):
+    return dict(job=folder.name, accession=accession, pocket_id=entry["id"],
+                sid=entry["sid"], kind=entry["kind"], energy=entry["energy"])
+
+
+def save_candidate(folder, accession, entry, pdb, selection, vina, pose):
+    view = dict(candidate_identity(folder, accession, entry), structure=pdb,
+                selection=selection, vina=vina, pose=pose, source="original")
+    raw = json.dumps(view, allow_nan=False).encode()
+    entry["view_sha256"] = hashlib.sha256(raw).hexdigest()
+    (folder / "candidate_views" / f"{entry['id']}.json").write_bytes(raw)
+
+
+def read_candidate(folder, accession, entry):
+    raw = (folder / "candidate_views" / f"{entry['id']}.json").read_bytes()
+    view = json.loads(raw)
+    if not isinstance(view, dict) or view.get("pocket_id") != entry["id"]:
+        raise ValueError("저장한 후보 포켓 번호가 일치하지 않습니다.")
+    # Older exports have no manifest digest. Check their embedded score as well.
+    if "view_sha256" in entry or "job" in view:
+        expected = candidate_identity(folder, accession, entry)
+        if (entry.get("view_sha256") != hashlib.sha256(raw).hexdigest()
+                or any(view.get(k) != v for k, v in expected.items())):
+            raise ValueError("저장한 후보 구조와 실행 기록이 일치하지 않습니다.")
+    score = re.search(r"^REMARK VINA RESULT:\s+(-?\d+(?:\.\d+)?)", view["pose"], re.M)
+    if not score or float(score[1]) != entry["energy"]:
+        raise ValueError("후보 포즈와 기록한 점수가 일치하지 않습니다.")
+    return view
 
 
 def screen(folder, req, diameter, *, candidate_rows=None, batch_progress=None):
@@ -292,18 +324,7 @@ def screen(folder, req, diameter, *, candidate_rows=None, batch_progress=None):
                 (views / f"{dropped['id']}.json").unlink(missing_ok=True)
             if entry in top:
                 pose = (work / "poses.pdbqt").read_text().split("ENDMDL", 1)[0]
-                (views / f"{row['id']}.json").write_text(
-                    json.dumps(
-                        {
-                            "pocket_id": row["id"],
-                            "structure": pdb,
-                            "selection": geo["selection"],
-                            "vina": result["vina"],
-                            "pose": pose,
-                            "source": "original",
-                        }
-                    )
-                )
+                save_candidate(folder, req["accession"], entry, pdb, geo["selection"], result["vina"], pose)
             if best is None or (score, row["id"]) < (
                 best["energies"][0],
                 best["pocket"]["id"],

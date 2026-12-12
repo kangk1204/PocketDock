@@ -34,7 +34,7 @@ from library_stereo import annotation
 from pose_rmsd import first_pose_sdf, pose_dispersion
 from quality import Excluded, inspect_site, prepared_environment, select_poses
 from runtime_paths import VINA, acquire
-from screening import candidates, screen
+from screening import candidates, read_candidate, screen
 from structures import site_geometry
 
 RUNS = DATA / "library_runs"
@@ -248,9 +248,7 @@ def store_representative(folder, work, manifest, cid):
         views = {}
         for candidate in comparison["top"][1:]:
             pid = candidate["id"]
-            v = json.loads((work / "candidate_views" / f"{pid}.json").read_text())
-            if v.get("pocket_id", pid) != pid:
-                raise ValueError("후보 포켓 번호가 일치하지 않습니다.")
+            v = read_candidate(work, manifest["accession"], candidate)
             views[str(pid)] = {
                 "cid": cid, "pocket": pid,
                 "pose_sha256": hashlib.sha256(v["pose"].encode()).hexdigest(),

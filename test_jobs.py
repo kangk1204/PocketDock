@@ -80,3 +80,51 @@ class SubmissionTests(TestCase):
             self.assertEqual(app.status(req.request_id)["status"], "failed")
             self.assertEqual(app.submit(req), job)
             queue.submit.assert_called_once()
+
+
+class CandidateViewTests(TestCase):
+    def test_saved_candidate_bound_to_job_site_score_and_coordinates(self):
+        import json
+        from screening import read_candidate, save_candidate
+
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp) / uuid4().hex
+            (folder / "candidate_views").mkdir(parents=True)
+            entry = dict(id=42, sid="1abc", kind="PDB", energy=-5.25)
+            save_candidate(folder, "A", entry, "pdb", [{"resi": 1}],
+                           {"center_x": 2}, "REMARK VINA RESULT: -5.25\n")
+            view = read_candidate(folder, "A", entry)
+            self.assertEqual(view["job"], folder.name)
+            for change in ({"sid": "2abc"}, {"energy": -4}, {"kind": "AF2"}):
+                with self.assertRaises(ValueError):
+                    read_candidate(folder, "A", entry | change)
+            with self.assertRaises(ValueError):
+                read_candidate(folder, "B", entry)
+            path = folder / "candidate_views/42.json"
+            for change in ({"pose": "other"}, {"structure": "other"},
+                           {"vina": {"center_x": 4}}, {"selection": []}):
+                path.write_text(json.dumps(view | change))
+                with self.assertRaises(ValueError):
+                    read_candidate(folder, "A", entry)
+            path.write_text(json.dumps(view))
+            other = folder.rename(Path(tmp) / uuid4().hex)
+            with self.assertRaises(ValueError):
+                read_candidate(other, "A", entry)
+
+    def test_legacy_candidate_checks_score_and_id(self):
+        import json
+        from screening import read_candidate
+
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "candidate_views").mkdir()
+            path = folder / "candidate_views/4.json"
+            entry = dict(id=4, energy=-3.1)
+            view = dict(pocket_id=4, pose="MODEL 1\nREMARK VINA RESULT: -3.100 0 0")
+            path.write_text(json.dumps(view))
+            self.assertEqual(read_candidate(folder, "A", entry), view)
+            with self.assertRaises(ValueError):
+                read_candidate(folder, "A", dict(entry, energy=-3.2))
+            path.write_text(json.dumps(dict(view, pocket_id=3)))
+            with self.assertRaises(ValueError):
+                read_candidate(folder, "A", entry)

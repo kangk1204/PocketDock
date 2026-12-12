@@ -106,7 +106,9 @@ def html_report(run, rows):
         allow_nan=False,
         separators=(",", ":"),
     ).replace("<", r"\u003c")
-    template = (STATIC / "report.html").read_text()
+    template = (STATIC / "report.html").read_text().replace(
+        "</style>", (STATIC / "pose.css").read_text() + "\n</style>", 1
+    )
     scripts = [
         VENDOR / "molstar.js",
         STATIC / "compound-facts.js",

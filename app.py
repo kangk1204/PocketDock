@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from rdkit import Chem
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from screening import read_candidate
 import library_api
 import library_runs
 from catalog import DB, ROOT, connect
@@ -386,12 +387,13 @@ def candidate_view(job: uuid.UUID, pocket: int):
     if not entry:
         raise HTTPException(404, "이 작업의 상위 후보에 없는 포켓입니다.")
     saved = JOBS / job.hex / "candidate_views" / f"{pocket}.json"
-    if saved.is_file():
-        view = json.loads(saved.read_text())
-        if view.get("pocket_id") != pocket:
-            raise HTTPException(409, "저장한 후보 포켓 번호가 일치하지 않습니다.")
-        if view.get("pose"):
+    if saved.is_file() or "view_sha256" in entry:
+        try:
+            req = json.loads(job_file(job, "request.json").read_text())
+            view = read_candidate(saved.parents[1], req["accession"], entry)
             view["pose_sdf"] = first_pose_sdf(view["pose"])
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            raise HTTPException(409, "후보 포즈와 실행 기록을 확인할 수 없습니다.") from exc
         return view
     info = json.loads(job_file(job, "result.json").read_text())
     if pocket == data["winner"]["id"]:

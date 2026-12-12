@@ -59,7 +59,7 @@
   function message(text) {
     get("notice").textContent = text;
     get("notice").hidden = !text;
-    get("refocusPose").hidden = !!text;
+    setPoseVisible(!text);
     get("legend").hidden = !!text;
   }
   async function showSite() {
@@ -68,7 +68,8 @@
     const summary = get("poseSummary");
     summary.hidden = !view;
     summary.textContent = view ? poseText(view, selection.metrics) : "";
-    if (!view) return message("저장된 통과 포즈가 없습니다.");
+    if (!view) return message(selection.status === "unsearched" ? "아직 탐색하지 않은 화합물입니다." :
+      states[selection.status] + " · 저장된 통과 포즈가 없습니다.");
     if (view.error) return message(view.error);
     const pocket = data.sites[view.site];
     message("3D 포즈를 준비하고 있습니다…");
@@ -109,6 +110,8 @@
       v.winner ? "대표" : "비교", v.sid?.toUpperCase(), v.method, v.label,
       "#" + v.id, v.energy.toFixed(2) + " kcal/mol",
     ].filter(Boolean).join(" · "), v.id, false, v.winner)));
+    const firstValid = r.views.findIndex(v => v.sdf && !v.error);
+    if (firstValid >= 0 && !r.views[get("sites").selectedIndex]?.sdf) get("sites").selectedIndex = firstValid;
     get("facts").replaceChildren();
     fact("상태 · 선택 경로", [states[r.status], r.stage, r.detail, r.view_note].filter(Boolean).join(" · "));
     fact("계산한 물성", propertyText(r));
@@ -146,7 +149,8 @@
     const body = get("rows");
     body.replaceChildren();
     get("list").scrollTop = 0;
-    const next = matches.includes(selection) ? selection : matches[0];
+    const next = matches.includes(selection) ? selection :
+      matches.find(row => row.views.some(v => v.sdf && !v.error)) ?? matches[0];
     get("inspector").hidden = !next;
     if (!next) {
       revision++;

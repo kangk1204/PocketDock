@@ -1,0 +1,31 @@
+.pose-tools, .pose-nearby {
+  display:flex; flex-wrap:wrap; gap:6px; align-items:center;
+  font:500 13px/1.45 system-ui,sans-serif; color:#365951;
+}
+.pose-tools { margin:10px 0; }
+.pose-tools button,.pose-nearby button {
+  padding:6px 10px; border-radius:8px; border:1px solid #cbdcd8;
+  background:#fff; color:#254942; cursor:pointer; font:inherit;
+  min-height:34px; width:auto; margin:0; letter-spacing:normal;
+}
+.pose-tools button[aria-pressed=true],.pose-nearby button[aria-pressed=true] {
+  background:#dff4ed; border-color:#83bcae; color:#075b50;
+}
+.pose-tools button:focus-visible,.pose-nearby button:focus-visible,
+.pose-tools button:hover,.pose-nearby button:hover { outline:2px solid #288579; outline-offset:1px }
+.pose-tools button:disabled { opacity:.5; cursor:wait }
+.pose-tools button:last-child { margin-left:auto }
+.pose-nearby { margin:10px 0; font-variant-numeric:tabular-nums; }
+.pose-nearby p { margin:0; flex-basis:100%; font-size:12px; color:#506962 }
+.pose-nearby button { font-size:12px; padding:5px 8px }
+.pose-hover {
+  position:absolute; left:10px; bottom:10px; max-width:calc(100% - 20px);
+  pointer-events:none; padding:6px 10px; border-radius:7px; color:white;
+  background:rgba(9,32,39,.88); font:500 13px/1.45 system-ui,sans-serif;
+}
+.pose-hover:empty { display:none }
+.pose-frame.expanded { position:fixed; inset:0; z-index:10000; padding:14px; background:#f4f8f7;
+  display:flex; flex-direction:column; overflow:auto; }
+.pose-frame.expanded :is(#stage,#libraryStage) { max-height:none; flex:1; aspect-ratio:auto; margin:0 }
+body:has(.pose-frame.expanded) { overflow:hidden }
+.pose-frame [hidden] { display:none!important }

@@ -1,5 +1,6 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
+let manualSite = null;
 let target = null,
   structures = [],
   pockets = [],
@@ -418,6 +419,8 @@ async function choosePocket(index) {
     return;
   }
   selected = row;
+  manualSite = { ...structures[$("struc").selectedIndex], pocket: row.id };
+  $("pocket").selectedIndex = index;
   try {
     const value = await api("/api/geometry/" + target.acc + "/" + row.id);
     if (stamp !== generation) return;
@@ -448,7 +451,7 @@ async function choosePocket(index) {
     if (generation === stamp) $("message").textContent = e.message;
   }
 }
-async function chooseStructure(index) {
+async function chooseStructure(index, savedPocket) {
   const stamp = ++generation;
   resetResults();
   clearSite();
@@ -457,6 +460,8 @@ async function chooseStructure(index) {
   $("pocket").disabled = true;
   const item = structures[index];
   if (!item) return;
+  manualSite = item;
+  $("targetNote").textContent = [item.kind + " " + item.sid.toUpperCase(), target.acc, target.name].join(" · ");
   const path = [target.acc, item.kind, item.sid].join("/");
   $("viewSource").textContent =
     item.kind === "PDB" ? "EXPERIMENTAL · PDB" : "PREDICTED · ALPHAFOLD V1";
@@ -494,7 +499,13 @@ async function chooseStructure(index) {
       $("pocket").add(new Option(i + 1 + " · " + label, i));
     });
     $("pocket").disabled = false;
-    await choosePocket(0);
+    const indexToLoad = savedPocket == null ? 0 : rows.findIndex(r => r.id === savedPocket);
+    if (indexToLoad < 0) {
+      $("pocket").selectedIndex = -1;
+      $("message").textContent = "이전 포켓을 찾지 못했습니다. 포켓을 다시 선택하세요.";
+      return;
+    }
+    await choosePocket(indexToLoad);
   } catch (e) {
     if (generation === stamp) {
       $("message").textContent = e.message;
@@ -505,6 +516,7 @@ async function chooseStructure(index) {
 async function chooseTarget(row, preferred, restoring = false) {
   queryVersion++;
   const stamp = ++generation;
+  if (target !== row) manualSite = null;
   target = row;
   scope = null;
   modeInfo();
@@ -540,14 +552,15 @@ async function chooseTarget(row, preferred, restoring = false) {
       ),
     );
     $("struc").disabled = !items.length;
-    const i = Math.max(
-      0,
-      items.findIndex((s) => s.sid === preferred),
-    );
-    if (preferred && row.pdb && items[i]?.sid !== preferred)
-      throw Error("검색한 PDB 구조를 찾지 못했습니다.");
+    const saved = manualSite;
+    const sid = saved?.sid ?? preferred;
+    const i = sid ? items.findIndex(s => s.sid === sid && (!saved || s.kind === saved.kind)) : 0;
     $("struc").selectedIndex = i;
-    await chooseStructure(i);
+    if (i < 0 && (saved || row.pdb)) throw Error("이전 구조를 찾지 못했습니다. 구조를 다시 선택하세요.");
+    if (items.length) {
+      $("struc").selectedIndex = Math.max(0, i);
+      await chooseStructure($("struc").selectedIndex, saved?.pocket);
+    }
   } catch (e) {
     if (stamp === generation) $("message").textContent = e.message;
   }
@@ -1246,6 +1259,11 @@ async function submitPending(pending, delay = 2000) {
 }
 $("launch").onclick = async () => {
   if (busy || submitting || !target || (!automatic() && !selected)) return;
+  if (!automatic() && (!geo || pockets[$("pocket").selectedIndex]?.id !== selected.id ||
+      structures[$("struc").selectedIndex]?.sid !== selected.sid)) {
+    $("message").textContent = "선택한 구조와 포켓을 다시 확인하세요.";
+    return;
+  }
   resetResults();
   submitting = true;
   busy = true;
