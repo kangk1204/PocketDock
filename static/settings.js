@@ -1,5 +1,20 @@
 "use strict";
 (() => {
+  let socket, reconnect, away = false;
+  function connect() {
+    if (away || socket?.readyState === WebSocket.OPEN || socket?.readyState === WebSocket.CONNECTING) return;
+    const ws = socket = new WebSocket("ws://" + location.host + "/api/tabs");
+    ws.onclose = () => {
+      if (ws === socket && !away) reconnect = setTimeout(connect, 2500);
+    };
+  }
+  window.addEventListener("pagehide", () => {
+    away = true;
+    clearTimeout(reconnect);
+    socket?.close();
+  });
+  window.addEventListener("pageshow", () => { away = false; connect(); });
+  connect();
   const trigger = document.createElement("button");
   trigger.className = "settings-trigger";
   trigger.type = "button";
@@ -23,8 +38,22 @@
         <p class="cpu-count"></p>
         <p>다음 계산부터 적용합니다. 진행 중이거나 중단했던 패널은 기존 설정을 유지합니다. 실제 CPU 사용률은 달라질 수 있습니다.</p>
       </fieldset>
-      <output role="status"></output>
-      <button class="primary" type="submit">설정 저장</button>
+      <fieldset>
+        <label for="execMode">실행 모드</label>
+        <select id="execMode" name="mode">
+          <option value="normal">일반</option>
+          <option value="continuous">연속 실행</option>
+          <option value="night">야간 실행</option>
+        </select>
+        <div class="night-range">
+          <label>시작<input type="time" name="start" required></label>
+          <label>종료<input type="time" name="end" required></label>
+        </div>
+        <p class="pref-mode"></p>
+      </fieldset>
+      <label class="pref-check"><input type="checkbox" name="auto_exit">대기열을 모두 처리하면 PocketDock 종료</label>
+      <div class="pref-actions"><output role="status"></output>
+      <button class="primary" type="submit">설정 저장</button></div>
     </form>`;
   document.body.append(panel);
   const form = panel.querySelector("form"), fields = form.elements;
@@ -37,6 +66,15 @@
       "개 중 최대 " + Math.max(1, Math.floor(available*n/100)) + "개 사용";
     form.querySelectorAll("[data-cpu]").forEach(b => b.setAttribute("aria-pressed", Number(b.dataset.cpu) === n));
   }
+  function mode() {
+    form.querySelector(".night-range").hidden = fields.mode.value !== "night";
+    form.querySelector(".pref-mode").textContent = {
+      normal:"마지막 탭을 닫고 30초가 지나면 현재 화합물 또는 워크벤치 작업을 마친 뒤 멈춥니다.",
+      continuous:"브라우저를 닫아도 계산합니다. 검은 서버 창을 열어 두고 PC가 절전 모드로 들어가지 않게 해 주세요.",
+      night:"탭을 닫아도 지정한 시간대에 계산합니다. PC와 서버를 켜 두세요. 종료 시각에는 현재 화합물 또는 워크벤치 작업을 마친 뒤 멈춥니다."
+    }[fields.mode.value];
+  }
+  fields.mode.onchange = mode;
   fields.cpu_percent.oninput = update;
   form.querySelectorAll("[data-cpu]").forEach(b => b.onclick = () => {
     fields.cpu_percent.value = b.dataset.cpu;
@@ -50,6 +88,9 @@
       if (!res.ok) throw Error();
       ({preferences:prefs, available} = await res.json());
       fields.cpu_percent.value = prefs.cpu_percent;
+      for (const key of ["mode","start","end"]) fields[key].value = prefs[key];
+      fields.auto_exit.checked = prefs.auto_exit;
+      mode();
       output.textContent = "";
       update();
       panel.showModal();
@@ -61,9 +102,18 @@
     e.preventDefault();
     save.disabled = true;
     try {
-      const body = {...prefs, cpu_percent:Number(fields.cpu_percent.value)};
+      if (fields.start.value === fields.end.value) {
+        output.textContent = "시작 시각과 종료 시각을 다르게 선택하세요.";
+        return;
+      }
+      const body = {...prefs, cpu_percent:Number(fields.cpu_percent.value),
+        mode:fields.mode.value, start:fields.start.value, end:fields.end.value, auto_exit:fields.auto_exit.checked};
       const res = await fetch("/api/settings", {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
-      if (!res.ok) throw Error();
+      if (!res.ok) {
+        const err = await res.json();
+        output.textContent = typeof err.detail === "string" ? err.detail : "입력한 설정을 확인하세요.";
+        return;
+      }
       panel.close();
       document.dispatchEvent(new Event("settingschange"));
     } catch {

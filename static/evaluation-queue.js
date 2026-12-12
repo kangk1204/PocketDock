@@ -136,8 +136,9 @@ const evaluationQueue = (() => {
     const waiting = items.length - Number(!!active);
     const position = items.findIndex(x => x.id === current);
     const summary = tray.querySelector("summary");
-    const info = paused ? (active ? "중단 준비 중" : "일시 중단") : active ? "계산 중 1건" : "시작 준비 중";
-    summary.textContent = "실행 관리  ·  " + info + "  ·  대기 " + waiting + "건" +
+    const info = paused ? (active ? "중단 준비 중" : "일시 중단") : data.night_wait ? (active ? "야간 종료 준비 중" : "야간 시작 대기") : active ? "계산 중 1건" : "시작 준비 중";
+    const mode = {normal:"일반", continuous:"연속 실행", night:"야간 " + preferences.start + "–" + preferences.end}[preferences.mode];
+    summary.textContent = "실행 관리  ·  " + mode + "  ·  " + info + "  ·  대기 " + waiting + "건  ·  이번 세션 완료 " + data.completed + "건" +
       (position > 0 ? "  ·  내 앞에 " + position + "건" : "");
     let tools = tray.querySelector(".eval-tools");
     if (!tools) {
@@ -224,7 +225,9 @@ const evaluationQueue = (() => {
     syncButtons();
     tray.querySelector("p").textContent = items.length + " / " + capacity + "건 · " +
       (items.length >= capacity ? "대기열이 가득 찼습니다. 한 건이 끝나면 추가할 수 있어요." :
-       "목록 순서대로 한 건씩 실행합니다. 순서를 바꾸려면 행을 끌거나 화살표를 누르세요.");
+       preferences.mode === "normal" ? "마지막 탭을 닫으면 30초 후 중단을 요청합니다. 현재 화합물이나 워크벤치 작업은 마칩니다." :
+       "탭을 닫아도 계산합니다. 검은 서버 창은 열어 두세요.") +
+      (preferences.auto_exit ? " 모두 마치면 앱이 종료됩니다." : "");
   }
   async function refresh() {
     clearTimeout(timer);

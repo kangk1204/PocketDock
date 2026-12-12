@@ -1012,3 +1012,15 @@ dialog.preferences {
  .eval-queue .eval-meta {text-align:left;max-width:none;grid-column:2;grid-row:3}
  .eval-queue .eval-cancel {margin:0 0 6px}
 }
+.preferences select,.preferences input[type=time] {width:100%;background:#fcfdfc;border:1px solid #ccdbd5;padding:9px 12px;border-radius:8px;font:inherit;color:var(--ink);margin-top:6px}
+.preferences .night-range {display:flex;gap:10px;margin-top:12px}
+.night-range label {flex:1;min-width:0}
+.preferences .pref-check {display:flex;align-items:center;gap:9px;cursor:pointer;word-break:keep-all}
+.preferences .pref-check input {width:17px;height:17px;accent-color:var(--teal)}
+.preferences form {gap:12px}
+.preferences fieldset {padding-top:10px}
+.preferences .pref-actions {position:sticky;bottom:-1px;background:#fff;padding-top:8px;box-shadow:0 -8px 14px #ffffffea}
+dialog.preferences {padding-bottom:15px}
+.preferences .pref-actions .primary {min-height:42px}
+.preferences .pref-check {margin:0}
+.eval-queue .eval-tools .eval-selected {margin:0}

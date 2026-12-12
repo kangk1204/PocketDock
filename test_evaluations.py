@@ -123,3 +123,63 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(execution_service.read_job(ids[0], "state")["status"], "complete")
             self.assertEqual(execution_service.read_job(ids[2], "state")["status"], "cancelled")
             self.assertEqual(len(list((self.root/"jobs"/ids[1]).glob("interrupted-*/poses.pdbqt"))), 1)
+
+    def test_night_boundaries_and_finish_estimate(self):
+        from datetime import datetime
+        prefs = Preferences(mode="night")
+        for hour, minute, allowed in [(21,59,False), (22,0,True), (0,0,True), (6,59,True), (7,0,False)]:
+            self.assertEqual(prefs.allowed(datetime(2026,12,1,hour,minute)), allowed)
+        start = datetime(2026,12,1,6,30)
+        end = datetime(2026,12,1,22,30)
+        self.assertEqual(prefs.finish_time(start.timestamp(), 3600), end.timestamp())
+        day = Preferences(mode="night", start="13:00", end="16:00")
+        self.assertFalse(day.allowed(start))
+        self.assertTrue(day.allowed(start.replace(hour=13)))
+        self.assertEqual(day.finish_time(start.timestamp(), 3600), start.replace(hour=14,minute=0).timestamp())
+        with self.assertRaises(ValidationError):
+            Preferences(start="07:00")
+
+    def test_tab_grace_and_reconnect(self):
+        q = self.new()
+        service = ExecutionService(q)
+        q.submit("workbench", "a", lambda: None, restore=True)
+        with q.lock, patch.object(execution_service.time, "monotonic") as clock:
+            clock.return_value = 1
+            service.connect_tab(1)
+            service.connect_tab(2)
+            service.disconnect_tab(2)
+            clock.return_value = 40
+            service.policy()
+            self.assertFalse(q.paused)
+            service.disconnect_tab(1)
+            clock.return_value = 69
+            service.policy()
+            self.assertFalse(q.paused)
+            service.connect_tab(3)
+            service.disconnect_tab(3)
+            clock.return_value = 98
+            service.policy()
+            self.assertFalse(q.paused)
+            clock.return_value = 99
+            q.configure(Preferences(mode="continuous"))
+            service.policy()
+            self.assertFalse(q.paused)
+            q.configure(Preferences())
+            service.policy()
+            self.assertTrue(q.paused)
+
+    def test_exit_only_after_last_completion_and_no_new_submission(self):
+        q = self.new()
+        q.configure(Preferences(auto_exit=True))
+        finished = threading.Event()
+        q.on_idle = finished.set
+        q.pause()
+        order = []
+        for i in range(2):
+            q.submit("workbench", str(i), order.append, i)
+        self.assertFalse(finished.is_set())
+        q.resume()
+        self.assertTrue(finished.wait(3))
+        self.assertEqual(order, [0,1])
+        with self.assertRaises(RuntimeError):
+            q.submit("workbench", "late", order.append, 3)

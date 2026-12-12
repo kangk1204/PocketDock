@@ -176,6 +176,7 @@ def main():
 
         app.state.library_worker = worker
         server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=8078))
+        app.state.server = server
         stop = threading.Event()
         opener = threading.Thread(target=open_when_ready, args=(server, stop, sys.argv[1:] == ["--install"]))
         opener.start()

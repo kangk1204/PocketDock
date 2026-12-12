@@ -1672,3 +1672,5 @@ document.addEventListener("queuechange", ({detail}) => {
   if (job && detail.some(x => x.kind === "library" && x.id === job)) poll();
   loadHistory().catch(error);
 });
+
+document.addEventListener("settingschange", () => { if (!busy && !submitting) estimate(); });

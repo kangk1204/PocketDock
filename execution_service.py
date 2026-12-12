@@ -31,13 +31,47 @@ class ExecutionService:
         self.tree = ProcessTree()
         self.usage = Usage()
         self.times = {}
+        self.completed = 0
         self.last_tab_closed = None
         self.tabs = set()
         self.shutdown_requested = False
+        self.checkpointed = None
+        self.exit_callback = None
+
+    def connect_tab(self, tab):
+        with self.queue.lock:
+            self.tabs.add(tab)
+            self.last_tab_closed = None
+
+    def disconnect_tab(self, tab):
+        with self.queue.lock:
+            self.tabs.discard(tab)
+            if not self.tabs:
+                self.last_tab_closed = time.monotonic()
+
+    def policy(self):
+        q = self.queue
+        if not q.snapshot():
+            return
+        if (not q.paused and q.preferences.mode == "normal" and not self.tabs
+                and self.last_tab_closed is not None and time.monotonic() - self.last_tab_closed >= 30):
+            q.pause("마지막 탭을 닫아 일시 중단했습니다")
+        if q.active and not q.preferences.allowed():
+            ticket = q.ticket(*q.active)
+            if self.checkpointed != ticket:
+                q._checkpoint()
+                self.checkpointed = ticket
+
+    def exit_when_done(self):
+        self.shutdown_requested = True
+        self.exit_callback()
+
 
     def start(self, dispatch_job, dispatch_panel):
         q = self.queue
         entries = q.open(DATA / "queue.sqlite")
+        q.tick = self.policy
+        q.on_idle = self.exit_when_done if self.exit_callback else None
         q.checkpoint = self.checkpoint
         q.before = self.prepare
         q.after = self.finish
@@ -141,6 +175,8 @@ class ExecutionService:
         message = str(error or "작업이 예기치 않게 끝났습니다.")[:500]
         if kind == "library":
             row = runs.getjob(job)
+            if row["status"] == "complete":
+                self.completed += 1
             if row["status"] == "paused" and row["stop"] == 2:
                 self.requeue(job)
                 return True
@@ -151,6 +187,7 @@ class ExecutionService:
             if status in ("queued", "running"):
                 state(JOBS / job, "failed", "실행 실패", error=message)
             elif status == "complete":
+                self.completed += 1
                 seconds = max(0, time.time() - started)
                 key = timing_key(read_job(job))
                 with self.queue.db() as db:

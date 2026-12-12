@@ -16,7 +16,7 @@ from threading import BoundedSemaphore
 from typing import Literal
 
 import requests
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -51,6 +51,9 @@ async def lifespan(app):
         acquire(guard, wait=False)
         library_runs.initialize()
         JOBS.mkdir(parents=True, exist_ok=True)
+        server = getattr(app.state, "server", None)
+        if server:
+            service.exit_callback = lambda: setattr(server, "should_exit", True)
         service.start(dispatch_job, dispatch_panel)
         try:
             yield
@@ -79,6 +82,23 @@ def invalid(request, error):
     return JSONResponse({"detail": str(error)}, status_code=422)
 
 
+@app.websocket("/api/tabs")
+async def tab_presence(ws: WebSocket):
+    if ws.headers.get("origin") != "http://" + ws.headers.get("host", ""):
+        await ws.close(code=1008)
+        return
+    await ws.accept()
+    tab = uuid.uuid4()
+    service.connect_tab(tab)
+    try:
+        while True:
+            await ws.receive_text()
+    except WebSocketDisconnect:
+        pass
+    finally:
+        service.disconnect_tab(tab)
+
+
 @app.get("/api/settings")
 def settings():
     return service.settings()
@@ -86,6 +106,8 @@ def settings():
 
 @app.put("/api/settings")
 def configure(preferences: Preferences):
+    if preferences.auto_exit and not service.exit_callback:
+        raise HTTPException(409, "앱 자동 종료는 PocketDock 바로가기 또는 start.sh로 실행해야 사용할 수 있습니다.")
     queue.configure(preferences)
     return service.settings()
 
@@ -175,9 +197,9 @@ def evaluations():
                               seconds=seconds, stopping=stopping, step=record["step"], **progress))
     finish = None
     if items and not paused and all(x["seconds"] is not None for x in items):
-        finish = now + sum(x["seconds"] for x in items)
+        finish = prefs.finish_time(now, sum(x["seconds"] for x in items))
     return dict(items=items, capacity=QUEUE_CAPACITY, revision=revision, paused=paused,
-                night_wait=not prefs.allowed(), finish_at=finish, usage=service.usage.sample(),
+                completed=service.completed, night_wait=not prefs.allowed(), finish_at=finish, usage=service.usage.sample(),
                 **service.settings())
 
 
@@ -424,6 +446,10 @@ def status(job: uuid.UUID):
         with library_runs.database() as db:
             if db.execute("SELECT 1 FROM runs WHERE status='running' LIMIT 1").fetchone():
                 data["step"] = "패널 도킹이 진행 중입니다. 패널 작업이 끝나면 순서대로 시작합니다."
+    if data["status"] == "queued" and queue.paused:
+        data["step"] = "실행 관리에서 전체 재개를 누르세요."
+    elif data["status"] == "queued" and not queue.preferences.allowed():
+        data["step"] = f"야간 실행 · {queue.preferences.start}부터 순서대로 시작합니다."
     if data["status"] == "complete" and data.get("winner"):
         for row in data.get("top", []):
             if row["id"] == data["winner"]["id"] and "pose_rmsd_status" not in row:
@@ -590,3 +616,11 @@ app.include_router(projects.router)
 dispatch_panel, create_panel, recommend = library_api.register(app, queue, slots, service.panel)
 
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
+
+
+if __name__ == "__main__":
+    import os
+    import uvicorn
+
+    app.state.server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=int(os.getenv("PORT", "8078"))))
+    app.state.server.run()

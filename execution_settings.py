@@ -1,7 +1,7 @@
 """Machine-local resource policy. Never infer past engine settings from current preferences."""
 import os
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from threading import Lock
 from typing import Literal
 
@@ -31,6 +31,26 @@ class Preferences(BaseModel):
         if self.start < self.end:
             return self.start <= clock < self.end
         return clock >= self.start or clock < self.end
+
+    def finish_time(self, now, seconds):
+        if self.mode != "night":
+            return now + seconds
+        # Local calendar windows, including midnight and daylight-saving changes.
+        start_h, start_m = map(int, self.start.split(":"))
+        end_h, end_m = map(int, self.end.split(":"))
+        date = datetime.fromtimestamp(now).date() - timedelta(days=1)
+        for _ in range(367):
+            start = datetime(date.year, date.month, date.day, start_h, start_m)
+            end = start.replace(hour=end_h, minute=end_m)
+            if self.end < self.start:
+                end += timedelta(days=1)
+            begin = max(now, start.timestamp())
+            interval = max(0, end.timestamp() - begin)
+            if interval and seconds <= interval:
+                return begin + seconds
+            seconds -= interval
+            date += timedelta(days=1)
+        return None
 
     def threads(self, count=None):
         return max(1, (count or available()) * self.cpu_percent // 100)

@@ -28,6 +28,7 @@ class EvaluationQueue:
         self._signal = Condition(self.lock)
         self._tasks = {}
         self._thread = None
+        self._watcher = None
         self._path = None
         self._closing = False
         self._drain = False
@@ -102,6 +103,20 @@ class EvaluationQueue:
             if not self._thread:
                 self._thread = Thread(target=self._loop, name="evaluation-dispatch", daemon=True)
                 self._thread.start()
+                if self.tick:
+                    self._watcher = Thread(target=self._monitor, name="execution-policy", daemon=True)
+                    self._watcher.start()
+
+    def _monitor(self):
+        # The dispatcher is blocked while the child is calculating a panel.
+        with self.lock:
+            while not self._closing:
+                try:
+                    self.tick()
+                except Exception:
+                    log.exception("Unable to apply execution policy")
+                    self.paused = "중단 요청을 저장하지 못했습니다. 저장 공간을 확인하세요"
+                self._signal.wait(timeout=1)
 
     def submit(self, kind, job, fn, *args, restore=False):
         key = (kind, job)
@@ -251,3 +266,5 @@ class EvaluationQueue:
             self._signal.notify_all()
         if wait and self._thread:
             self._thread.join()
+        if wait and self._watcher:
+            self._watcher.join()

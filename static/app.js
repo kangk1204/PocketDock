@@ -67,7 +67,7 @@ let submitting = false,
 const jobLabels = {
   loading: "상태 확인 중",
   submitting: "접수 요청 중",
-  queued: "실행 대기 중 · 앞선 작업이 끝나면 시작합니다",
+  queued: "실행 대기 중",
   running: "계산 진행 중",
   complete: "계산 완료",
   failed: "실행 실패",
