@@ -10,6 +10,45 @@ from runtime_paths import acquire
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_site_progress_is_isolated_and_cleared_on_completion(self):
+        import asyncio
+        import uuid
+        import library_api
+        from fastapi import HTTPException
+        from unittest.mock import Mock
+
+        app = Mock()
+        library_api.register(app, None, None)
+        endpoints = {r.endpoint.__name__: r.endpoint for r in app.include_router.call_args.args[0].routes}
+        request = uuid.uuid4()
+        def status(acc="A", token=request):
+            return asyncio.run(endpoints["inspection_progress"](acc, token))
+
+        candidates = [dict(sid=str(i), method="BioLiP2", label="X", kind="PDB",
+                           id=i, residues="A B C D E", score=None) for i in range(9)]
+        def inspect(row, acc):
+            item = status()
+            self.assertEqual(item["checked"], row["id"])
+            self.assertEqual(item["passed"], row["id"])
+            self.assertEqual(item["total"], 9)
+            self.assertEqual(status(token=uuid.uuid4()), {})
+            self.assertEqual(status("B"), {})
+            return (dict(resolution=2, rfree=.24, target_residues=5, residues=5),)
+
+        with patch.object(library_api, "candidates", return_value=candidates), \
+                patch.object(library_api, "catalog_check"), \
+                patch.object(library_api, "inspect_site", side_effect=inspect) as check:
+            choose = endpoints["recommend_site"]
+            result = choose("A", request)
+            self.assertEqual(result["inspected"], 6)
+            self.assertEqual(status(), {})
+            self.assertEqual(choose("A", uuid.uuid4()), result)
+            self.assertEqual(check.call_count, 6)
+            check.side_effect = OSError
+            with self.assertRaises(HTTPException):
+                choose("B", request)
+            self.assertEqual(status("B"), {})
+
     def test_structure_fetch_without_install_label(self):
         import structures
 

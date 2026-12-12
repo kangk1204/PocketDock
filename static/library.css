@@ -668,3 +668,37 @@ body:has(#batchDialog[open]) #batchNotice { display: none; }
 .workbench-links h2 { margin:0 auto 0 0 }
 .workbench-links select { flex:1 1 75%; min-width:0; max-width:100% }
 .workbench-links a {color:var(--teal);font-weight:650}
+
+#siteWait {
+  margin: 14px 0;
+  padding: 16px 18px;
+  background: #eff8f5;
+  border: 1px solid #badcd1;
+  border-radius: 12px;
+  color: #42635c;
+  font-size: .88rem;
+  line-height: 1.65;
+  word-break: keep-all;
+  font-variant-numeric: tabular-nums;
+}
+#siteWait .wait-head, #siteWait .wait-times {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #104f45;
+}
+#siteWait .wait-head { font-weight: 750; font-size: 1rem; }
+#siteWait .wait-head span {
+  flex: 0 0 16px;
+  height: 16px;
+  border: 2px solid #aed6ca;
+  border-top-color: #007a69;
+  border-radius: 50%;
+  animation: site-spin .9s linear infinite;
+}
+@keyframes site-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { #siteWait .wait-head span { animation: none; } }
+#siteWait .wait-times { margin-top: 12px; justify-content: space-between; flex-wrap: wrap; gap: 4px; }
+#siteEta { font-size: 1rem; }
+#siteWait progress { display: block; width: 100%; height: 10px; margin: 6px 0 10px; accent-color: #08746a; }
+#siteCounts { font-weight: 650; }

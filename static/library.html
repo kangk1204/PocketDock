@@ -197,6 +197,13 @@
                 </button>
                 <p id="siteReason" role="status"></p>
               </div>
+              <div id="siteWait" hidden>
+                <div class="wait-head" role="status"><span aria-hidden="true"></span>공통 포켓을 고르고 있어요. 잠시 기다려 주세요.</div>
+                <div class="wait-times"><strong id="siteEta"></strong><span id="siteElapsed"></span></div>
+                <progress aria-label="포켓 후보 확인 중"></progress>
+                <div id="siteCounts"></div>
+                <div>선정이 끝나면 아래에서 패널 도킹을 실행할 수 있어요.</div>
+              </div>
               <details id="pocketReview" hidden></details>
               <details id="advanced">
                 <summary>고급 설정</summary>

@@ -76,10 +76,11 @@ function smartSiteName(site) {
   return [site.kind, site.sid.toUpperCase(), site.method, site.label, "#" + site.pocket].join(" · ");
 }
 function smartEvidence(site) {
+  const observed = site.method === "BioLiP2" || site.reference_contacts != null;
   const facts = [
     site.inspected + "개 검사, " + site.qualified + "개 통과",
-    site.reference_contacts ? "관찰 리간드 접촉 잔기 " + site.reference_contacts + "개"
-      : "예측 포켓 점수 " + site.score.toFixed(3),
+    observed ? "관찰 리간드 접촉 잔기 " + (site.reference_contacts == null ? "미기록" : site.reference_contacts + "개")
+      : "예측 포켓 점수 " + (site.score == null ? "미기록" : site.score.toFixed(3)),
     "표적 잔기 " + site.target_residues + "/" + site.residues,
   ];
   if (site.limit) facts.push("최대 " + site.limit + "개 검사 · " + site.quality_limit + "개 통과 시 종료");
@@ -88,7 +89,7 @@ function smartEvidence(site) {
   if (site.rfree) facts.push("R-free " + site.rfree.toFixed(3));
   if (site.mean_plddt) facts.push("평균 pLDDT " + site.mean_plddt);
   if (site.unavailable) facts.push("구조 조회 실패 " + site.unavailable + "개");
-  facts.push(site.reference_contacts ? "관찰된 접촉 부위" : "예측 부위 · 실험 결합 미확인");
+  facts.push(observed ? "관찰된 접촉 부위" : "예측 부위 · 실험 결합 미확인");
   facts.push("검사한 후보 안에서 선정했습니다. 의도한 작용 부위인지 확인하세요.");
   return facts.join(" · ");
 }

@@ -230,6 +230,7 @@ async function estimate() {
     p = req();
   $("libLaunch").disabled = true;
   $("sampleHint").hidden = true;
+  if (stopSiteWait) return;
   $("budget").disabled = p.strategy === "full";
   $("budgetHelp").textContent = p.strategy === "full"
     ? "전수 도킹은 전체를 처리합니다. 수를 제한하려면 다양성 표본 또는 계층 탐색을 선택하세요."
@@ -243,7 +244,7 @@ async function estimate() {
     !p.budget ||
     p.budget > 5000
   ) {
-    $("estimate").textContent = p.smart && !p.pocket ? "공통 포켓 선정 후 실행할 수 있습니다." : "패널과 유효한 표적·포켓을 선택하세요.";
+    $("estimate").textContent = p.smart && !p.pocket ? "공통 포켓을 선택하면 실행할 수 있습니다." : "패널과 유효한 표적·포켓을 선택하세요.";
     return;
   }
   try {
@@ -384,6 +385,78 @@ function resetMembers() {
   updateMemberNavigation(true);
 }
 let targetRev = 0;
+let stopSiteWait;
+function nextTarget() {
+  stopSiteWait?.();
+  return ++targetRev;
+}
+function siteTime(seconds) {
+  const n = Math.ceil(seconds);
+  return n < 60 ? n + "초" : Math.floor(n / 60) + "분 " + (n % 60) + "초";
+}
+async function selectCommonSite(acc) {
+  const path = "/recommended/" + encodeURIComponent(acc);
+  const id = crypto.randomUUID();
+  const started = performance.now();
+  let active = true, timer, latest;
+  const panel = $("siteWait");
+  panel.hidden = false;
+  $("smartSite").hidden = true;
+  $("libLaunch").disabled = true;
+  setText("libLaunch", "공통 포켓 선정 중…");
+  setText("estimate", "");
+  setText("siteCounts", "구조와 결합 부위 확인 중");
+  function tick() {
+    const elapsed = (performance.now() - started) / 1000;
+    setText("siteElapsed", "경과 " + siteTime(Math.floor(elapsed)));
+    let eta = "예상 남은 시간 계산 중…";
+    if (latest?.checked) {
+      const {checked, passed, goal, total, seconds} = latest;
+      // Stop at the first of two limits. With no passes, use the full candidate count.
+      const projected = passed ? Math.min(total, Math.ceil(goal * checked / passed)) : total;
+      const remaining = seconds / checked * (projected - checked) - (performance.now() - latest.at) / 1000;
+      if (remaining <= 0) eta = "예상 시간 다시 계산 중…";
+      else if (remaining + elapsed > 120) eta = "예상 총시간 2분 초과 · 응답 대기 한도 2분";
+      else eta = "약 " + siteTime(remaining) + " 남음";
+    }
+    setText("siteEta", eta);
+  }
+  async function poll() {
+    try {
+      const data = await api(path + "/progress/" + id, undefined, 3000);
+      if (!active) return;
+      if (data.total && data.checked !== latest?.checked) {
+        latest = {...data, at: performance.now()};
+        setText("siteCounts", data.sid.toUpperCase() + " 확인 중 · 후보 " + data.checked +
+          "개 검토 · " + data.passed + "개 통과");
+        tick();
+      }
+    } catch { /* The recommendation can finish even if a status request fails. */ }
+    if (active) timer = setTimeout(poll, 1000);
+  }
+  tick();
+  const clock = setInterval(tick, 1000);
+  timer = setTimeout(poll, 350);
+  const stop = stopSiteWait = () => {
+    if (!active) return;
+    active = false;
+    clearInterval(clock);
+    clearTimeout(timer);
+    panel.hidden = true;
+    $("smartSite").hidden = $("siteMode").value !== "smart";
+    setText("libLaunch", "패널 도킹 실행");
+    stopSiteWait = null;
+  };
+  try {
+    return await api(path + "?request_id=" + id, undefined, 120000);
+  } catch (err) {
+    if (err.name === "TimeoutError") throw Error("2분 안에 응답을 받지 못했습니다. 연결을 확인하고 다시 시도하세요.");
+    throw err;
+  } finally {
+    stop();
+  }
+}
+
 let manualTarget;
 function reviewSelection() {
   const single = $("siteMode").value === "single";
@@ -395,7 +468,7 @@ function reviewSelection() {
 }
 async function lookupTarget(level, recommendation) {
   showPocketReview();
-  const v = ++targetRev;
+  const v = nextTarget();
   ++estimateRev;
   $("libLaunch").disabled = true;
   $("siteReason").textContent = "";
@@ -446,9 +519,8 @@ async function lookupTarget(level, recommendation) {
       ? "구조를 지정하려면 단일 포켓 고정을 선택하세요. 현재는 이 단백질의 다른 구조도 사용합니다." : "");
     if (!acc || $("siteMode").value === "auto") return;
     if ($("siteMode").value === "smart") {
-      setText("smartTitle", "구조 품질과 결합 부위를 비교하고 있습니다…");
       try {
-        const chosen = await api("/recommended/" + encodeURIComponent(acc), undefined, 120000);
+        const chosen = await selectCommonSite(acc);
         if (v !== targetRev) return;
         $("pockets").replaceChildren(opt(chosen.pocket, smartSiteName(chosen)));
         setText("smartTitle", smartSiteName(chosen));
@@ -1243,7 +1315,7 @@ $("nextCompound").onclick = () => moveCompound(1);
 for (const k of ["strategy", "budget", "branch", "intensity"])
   $(k).onchange = estimate;
 $("pockets").onchange = () => {
-  ++targetRev;
+  nextTarget();
   setText("siteReason", "");
   reviewSelection();
   estimate();
@@ -1272,7 +1344,7 @@ $("libProtein").oninput = () => {
   manualTarget = null;
   showPocketReview();
   setText("targetMessage", "");
-  ++targetRev;
+  nextTarget();
   ++estimateRev;
   setText("smartTitle", "표적 검색 중…");
   setText("smartEvidence", "");
@@ -1284,14 +1356,14 @@ $("libProtein").oninput = () => {
 };
 $("recommendSite").onclick = async () => {
   const a = accession(),
-    serial = ++targetRev;
+    serial = nextTarget();
   if (!a) return;
   ++estimateRev;
   $("libLaunch").disabled = true;
   $("recommendSite").disabled = true;
-  $("siteReason").textContent = "구조 품질과 포켓 잔기를 확인하는 중";
+  $("siteReason").textContent = "";
   try {
-    const chosen = await api("/recommended/" + encodeURIComponent(a));
+    const chosen = await selectCommonSite(a);
     if (serial !== targetRev) return;
     const structure = chosen.kind + "/" + chosen.sid;
     if (!Array.from($("structures").options).some(o => o.value === structure))

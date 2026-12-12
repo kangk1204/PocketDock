@@ -6,7 +6,9 @@ import time
 import uuid
 import zipfile
 from collections import Counter
+from contextvars import ContextVar
 from functools import lru_cache
+from itertools import islice
 from threading import RLock
 from pathlib import Path
 from typing import Literal
@@ -135,7 +137,33 @@ def register(app, queue, slots):
             slots.release()
             raise HTTPException(503, "작업 서버가 종료 중입니다.")
 
+    # Track only active UI requests. Keep the recommendation cache keyed by accession.
+    inspections = {}
+    inspection_lock = RLock()
+    inspection_id = ContextVar("inspection_id", default=None)
+
+    @router.get("/recommended/{accession}/progress/{request_id}")
+    async def inspection_progress(accession: str, request_id: uuid.UUID):
+        with inspection_lock:
+            return inspections.get((accession, request_id), {})
+
     @router.get("/recommended/{accession}")
+    def recommend_site(accession: str, request_id: uuid.UUID | None = None):
+        if request_id is None:
+            return recommended(accession)
+        key = (accession, request_id)
+        with inspection_lock:
+            if key in inspections:
+                raise HTTPException(409, "이미 확인 중인 요청입니다.")
+            inspections[key] = {}
+        token = inspection_id.set(key)
+        try:
+            return recommended(accession)
+        finally:
+            inspection_id.reset(token)
+            with inspection_lock:
+                inspections.pop(key, None)
+
     @lru_cache(maxsize=128)
     def recommended(accession: str):
         eligible = []
@@ -151,9 +179,19 @@ def register(app, queue, slots):
         qualified = []
         inspected = 0
         unavailable = 0
-        for row in quick_order(eligible):
-            if inspected >= QUICK_TRIES or len(qualified) >= QUALITY_BATCH:
+        ordered = list(islice(quick_order(eligible), QUICK_TRIES))
+        key = inspection_id.get()
+        started = time.monotonic()
+        for row in ordered:
+            if len(qualified) >= QUALITY_BATCH:
                 break
+            if key is not None:
+                with inspection_lock:
+                    inspections[key] = {
+                        "checked": inspected, "total": len(ordered),
+                        "passed": len(qualified), "goal": QUALITY_BATCH,
+                        "sid": row["sid"], "seconds": time.monotonic() - started,
+                    }
             inspected += 1
             try:
                 site = inspect_site(row, accession)
