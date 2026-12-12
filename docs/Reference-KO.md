@@ -8,7 +8,7 @@
 
 ## Windows 연구용 배포 후보
 
-Windows 11 x64용 0.3.0-rc.7는 검증 중입니다. Windows에서의 설치 및 실행 시험이 남아 있습니다. [한국어 안내서](QuickStart-KO.pdf), [English guide](QuickStart-EN.pdf), [배포 안내](Release-Notes.md)를 확인하세요. 연구 데이터와 비공개 예시 보고서는 저장소에서 제외합니다.
+Windows 11 x64용 0.3.0-rc.8는 검증 중입니다. Windows에서의 설치 및 실행 시험이 남아 있습니다. [한국어 안내서](QuickStart-KO.pdf), [English guide](QuickStart-EN.pdf), [배포 안내](Release-Notes.md)를 확인하세요. 연구 데이터와 비공개 예시 보고서는 저장소에서 제외합니다.
 
 Windows에서는 온라인으로 Python과 고정된 패키지를 설치하고 Vina 실행 파일의 SHA-256을 검사합니다. 사용자 자료는 %LOCALAPPDATA%\PocketDock\data에 보관합니다. 이 폴더를 설치 파일과 별도로 백업하세요. 서버는 로컬 주소에서만 열립니다.
 

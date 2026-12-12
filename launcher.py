@@ -74,6 +74,7 @@ def prepare():
             "https://github.com/forlilab/AutoDock-Vina/releases/download/v1.2.7/vina_1.2.7_win.exe",
             VINA,
             checksum=checksum,
+            label="계산 엔진",
         )
     run(VINA, "--version")
     run(sys.executable, "-c", "import app, meeko.cli.mk_prepare_receptor")
@@ -127,7 +128,7 @@ def main():
         if not DB.exists():
             if shutil.disk_usage(DATA).free < 4 * 1024**3:
                 raise SystemExit("데이터 저장에 4 GB 이상 필요합니다.")
-            print("[3/4] 단백질 목록과 포켓 자료 준비 중", flush=True)
+            print("[3/4] 단백질 목록과 포켓 자료 준비 중 · 남은 시간은 현재 파일 기준입니다.", flush=True)
             run(sys.executable, "catalog.py")
         print("[4/4] 로컬 앱 시작 · 서버 창을 열어 두세요.", flush=True)
         if not (DATA / "libraries/current").exists():

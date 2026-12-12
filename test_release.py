@@ -50,6 +50,28 @@ class ReleaseTests(unittest.TestCase):
             )
             self.assertEqual(dest.read_bytes(), b"wrong")
 
+    def test_progress_uses_measured_rate_and_omits_unknown_eta(self):
+        text = downloads.progress_text(1_000_000, 4_000_000, 2, 0)
+        for part in ("25.0%", "0.50 MB/s", "약 6초 남음"):
+            self.assertIn(part, text)
+        unknown = downloads.progress_text(1_000_000, None, 2, 0)
+        self.assertNotIn("%", unknown)
+        self.assertNotIn("남음", unknown)
+        self.assertIn("대기", downloads.progress_text(0, None, 15, 15))
+        self.assertNotIn("100.0%", downloads.progress_text(9999, 10000, 2, 0))
+
+    def test_progress_ignores_encoded_transfer_length(self):
+        from unittest.mock import Mock
+
+        with TemporaryDirectory() as folder, patch("downloads.requests.get") as get:
+            response = get.return_value.__enter__.return_value
+            response.iter_content.return_value = [b"ab", b"c"]
+            for encoding, expected in [("identity", 3), ("gzip", None)]:
+                response.headers = {"Content-Length": "3", "Content-Encoding": encoding}
+                progress = Mock()
+                downloads.download_stream("https://example.org", {}, Path(folder)/"data", progress)
+                progress.assert_called_with(3, expected)
+
     def test_lock_lifetime(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "저장 상태.lock"
