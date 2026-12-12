@@ -49,9 +49,19 @@ COLUMNS = [
     "pose_rmsd_n",
     "pose_rmsd_status",
     "detail",
+    "removed_overlap",
 ]
 RECEPTOR_FILES = ["structure.pdb", "protein.pdb", "receptor.pdbqt", "receptor.log"]
 POSE_FILES = ["poses_raw.pdbqt", "poses.pdbqt", "vina.conf", "vina.log"]
+
+
+def csv_cell(value):
+    """Escape formula-like text without changing numbers, zero or missing values."""
+    if isinstance(value, str):
+        text = value.lstrip(" \ufeff\u00a0")
+        if text.startswith(("\t", "\r", "\n", "=", "+", "-", "@", "＝", "＋", "－", "＠")):
+            return "'" + value
+    return value
 
 
 def candidates(accession):
@@ -193,6 +203,10 @@ def screen(folder, req, diameter, *, candidate_rows=None, batch_progress=None):
         shutil.copy2(folder / "ligand.pdbqt", work / "ligand.pdbqt")
         writer = csv.DictWriter(f, fieldnames=COLUMNS, extrasaction="ignore")
         writer.writeheader()
+
+        def write_record(record):
+            writer.writerow({key: csv_cell(value) for key, value in record.items()})
+
         previous = None
         prep_error = None
 
@@ -201,7 +215,7 @@ def screen(folder, req, diameter, *, candidate_rows=None, batch_progress=None):
             summary["excluded" if excluded else "failed"] += 1
             if excluded:
                 reasons[str(exc)] += 1
-            writer.writerow(
+            write_record(
                 dict(
                     row,
                     **(metrics or {}),
@@ -310,7 +324,7 @@ def screen(folder, req, diameter, *, candidate_rows=None, batch_progress=None):
             result["quality"].update(dispersion)
             score = result["energies"][0]
             summary["completed"] += 1
-            writer.writerow(
+            write_record(
                 dict(row, **result["quality"], status="complete", vina_kcal_mol=score)
             )
             f.flush()
@@ -335,7 +349,7 @@ def screen(folder, req, diameter, *, candidate_rows=None, batch_progress=None):
             if quick and summary["completed"] >= QUICK_SUCCESSES:
                 break
         for row, metrics in pending.values():
-            writer.writerow(
+            write_record(
                 dict(
                     row,
                     **metrics,

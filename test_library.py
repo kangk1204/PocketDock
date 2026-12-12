@@ -144,6 +144,13 @@ class LibraryTests(unittest.TestCase):
                         (eta["source"], eta["samples"], eta["finish_at"]),
                         ("history", 3, 1030),
                     )
+                    db.execute("INSERT INTO runs(id,request,status) VALUES('broken','{','complete')")
+                    db.execute("INSERT INTO outcomes(job,cid,status,stage,seconds) VALUES('broken','y','accepted','도킹',999)")
+                    self.assertEqual(library_runs.panel_eta(db, run, req, cached, 3), eta)
+                    mixed = cached * 20 + [{"stage": "도킹", "seconds": 20}]
+                    eta = library_runs.panel_eta(db, run, req, mixed, 3)
+                    self.assertEqual((eta["source"], eta["samples"], eta["finish_at"]),
+                                     ("run", 1, 1060))
                     self.assertIsNone(library_runs.panel_eta(db, run, req, cached, 0))
 
     def test_batch_progress_reads_only_the_current_pocket_log(self):
@@ -412,16 +419,17 @@ class LibraryTests(unittest.TestCase):
     def test_recovery_preserves_active_worker(self):
         with (
             TemporaryDirectory() as folder,
-            patch.object(library_runs, "RUNS", Path(folder)),
+            patch.object(library_runs, "RUNS", Path(folder) / "runs"),
         ):
             library_runs.initialize()
             with library_runs.database() as db:
                 db.executemany(
                     "insert into runs (id,request,status) values(?, '{}','running')",
-                    [("active",), ("stale",)],
+                    [("a" * 32,), ("b" * 32,), ("../outside",)],
                 )
-            with (Path(folder) / "active.lock").open("a") as lease:
+            with (library_runs.RUNS / ("a" * 32 + ".lock")).open("a") as lease:
                 acquire(lease)
                 library_runs.initialize()
-                self.assertEqual(library_runs.getjob("active")["status"], "running")
-                self.assertEqual(library_runs.getjob("stale")["status"], "paused")
+                self.assertEqual(library_runs.getjob("a" * 32)["status"], "running")
+                self.assertEqual(library_runs.getjob("b" * 32)["status"], "paused")
+                self.assertFalse((Path(folder) / "outside.lock").exists())

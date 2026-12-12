@@ -6,7 +6,7 @@ import logging
 import threading
 from io import BytesIO
 from typing import Literal
-from uuid import UUID, uuid4
+from uuid import UUID
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from fastapi import APIRouter, HTTPException
@@ -54,6 +54,13 @@ def workbench_bundle(job, view):
         raise ValueError("결과와 입력을 확인하세요.")
     site = info["pocket"]
     stopped = (info.get("comparison") or {}).get("stopped")
+    vina = info.get("vina")
+    if not isinstance(vina, dict):
+        vina = {}
+
+    def parameter(key):
+        return vina[key] if vina.get(key) is not None else "미기록"
+
     values = [
         ("표적 단백질", req["accession"]),
         ("화합물", projects.ligand_label(req)),
@@ -62,15 +69,17 @@ def workbench_bundle(job, view):
         ("포켓 ID", site["id"]),
         ("포켓", f"{site['method']} · {site['label']}"),
         ("대표 Vina 점수 (kcal/mol)", info["energies"][0]),
-        ("탐색 강도", info["vina"]["exhaustiveness"]),
-        ("CPU 수", info["vina"].get("cpu")),
-        ("난수 시드", info["vina"].get("seed")),
+        ("탐색 강도", parameter("exhaustiveness")),
+        ("CPU 수", parameter("cpu")),
+        ("난수 시드", parameter("seed")),
         ("계산 엔진", info.get("engine")),
         ("실행 ID", job),
         ("보고서 버전", VERSION),
         ("포즈 SHA-256", info.get("pose_sha256")),
         ("단백질 SHA-256", info.get("structure_sha256")),
     ]
+    if (info.get("quality") or {}).get("removed_overlap"):
+        values.append(("대표 포즈와 위치가 겹치는 제거 성분", info["quality"]["removed_overlap"]))
     book = Workbook()
     sheet = book.active
     sheet.title = "실행 정보"
@@ -106,27 +115,45 @@ def workbench_bundle(job, view):
     return stream.getvalue()
 
 
+def render(kind, job, saved_view):
+    """Only the parent can publish the temporary bundle."""
+    if kind == "library":
+        row = library_api.require(UUID(job))
+        if row["status"] != "complete":
+            raise HTTPException(409, "계산이 완료된 후 저장하세요.")
+        _, payload = library_report.export_results(row, "zip")
+    else:
+        payload = workbench_bundle(job, saved_view(UUID(job)))
+    destination(kind, job).with_suffix(".tmp").write_bytes(payload)
+
+
+def reserve(path):
+    with guard:
+        if path in writing:
+            return False
+        writing.add(path)
+        return True
+
+
 def register(app, service, saved_view):
     router = APIRouter(prefix="/api/reports")
 
-    def generate(kind, job):
-        path = destination(kind, job)
-        with guard:
-            if path.exists() or path in writing:
-                return
-            writing.add(path)
-        temp = path.with_suffix("." + uuid4().hex[:8] + ".tmp")
+    def generate(kind, job, path, background=False):
+        temp = path.with_suffix(".tmp")
         marker = path.with_suffix(".error")
         try:
+            if path.is_file():
+                return
             REPORTS.mkdir(parents=True, exist_ok=True)
-            if kind == "library":
-                row = library_api.require(UUID(job))
-                if row["status"] != "complete":
-                    raise HTTPException(409, "계산이 완료된 후 저장하세요.")
-                _, payload = library_report.export_results(row, "zip")
+            temp.unlink(missing_ok=True)
+            if background:
+                service.report_tree.run(
+                    "report-" + kind, job, path.with_suffix(".log"), timeout=900
+                )
+                if service.report_tree.stopped:
+                    return
             else:
-                payload = workbench_bundle(job, saved_view(UUID(job)))
-            temp.write_bytes(payload)
+                render(kind, job, saved_view)
             temp.replace(path)
             marker.unlink(missing_ok=True)
         except Exception:
@@ -134,25 +161,54 @@ def register(app, service, saved_view):
                 marker.touch()
             except OSError:
                 pass
-            raise
+            if not background:
+                raise
+            log.exception("Report generation failed for %s/%s", kind, job)
         finally:
-            with guard:
-                writing.discard(path)
             temp.unlink(missing_ok=True)
 
     def automatic(kind, job):
-        try:
-            generate(kind, job)
-        except Exception:
-            # Keep a completed calculation intact even on disk or rendering errors.
-            log.exception("Report generation failed for %s/%s", kind, job)
+        path = destination(kind, job)
+        queue = service.queue
+
+        def release():
+            with queue.lock:
+                queue.registrations.discard(path)
+                with guard:
+                    writing.discard(path)
+
+        def process():
+            try:
+                generate(kind, job, path, True)
+            finally:
+                release()
+
+        with queue.lock:
+            if not reserve(path):
+                return
+            # Hold automatic shutdown, not an evaluation slot. Also free cancelled
+            # reservations when shutdown drops work that has not started yet.
+            queue.registrations.add(path)
+            try:
+                future = service.report_pool.submit(process)
+            except Exception:
+                release()
+                raise
+            future.add_done_callback(lambda done: release() if done.cancelled() else None)
+            return future
 
     service.generate_report = automatic
 
     @router.post("/{kind}/{job}")
     def make(kind: Kind, job: UUID):
         try:
-            generate(kind, job.hex)
+            path = destination(kind, job.hex)
+            if reserve(path):
+                try:
+                    generate(kind, job.hex, path)
+                finally:
+                    with guard:
+                        writing.discard(path)
         except HTTPException:
             raise
         except Exception as exc:

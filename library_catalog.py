@@ -540,18 +540,60 @@ def products(row, conflicts=()):
     return result
 
 
-def preview_item(row, query):
-    offers = products(row)
+def matched_offer(row, query):
+    """Choose the displayed SKU without running structure checks on off-screen rows."""
+    offers = row["offers"]
+
     def priority(o):
-        sku = o["sku"].lower()
+        sku = o["sku"].casefold()
         if sku == query:
             return 0
         if query in sku:
             return 1
-        return 2 if query in (o.get("name") or "").lower() else 3
+        return 2 if query in (o.get("name") or "").casefold() else 3
 
-    index = min(range(len(offers)), key=lambda i: priority(offers[i])) if query else 0
-    return dict(row, offers=offers, matched_offer=index)
+    return min(range(len(offers)), key=lambda i: priority(offers[i])) if query else 0
+
+
+def preview_item(row, query, conflicts=()):
+    return dict(row, offers=products(row, conflicts), matched_offer=matched_offer(row, query))
+
+
+def member_list(included, removed, excluded, query, sort, direction):
+    """Order a separate list for browsing. Ties retain their original panel order."""
+    rows = [dict(r, reasons=why) for r, why in removed] if excluded else list(included)
+    if query:
+        rows = [
+            r for r in rows
+            if query in r["name"].casefold() or query in r["id"].casefold()
+            or any(query in o["sku"].casefold() or query in (o.get("name") or "").casefold()
+                   for o in r["offers"])
+        ]
+    if sort == "default":
+        return rows
+
+    def value(row):
+        if sort in ("supplier", "checked"):
+            offer = row["offers"][matched_offer(row, query)]
+            if sort == "supplier":
+                return (offer["vendor"].casefold(), offer["sku"].casefold())
+            return offer.get("checked") or None
+        if sort == "decision":
+            return ", ".join(row.get("reasons") or ["포함"]).casefold()
+        if sort == "name":
+            return row["name"].casefold()
+        return row.get(sort)
+
+    # Missing measurements always follow measured values, including in descending order.
+    missing, present = [], []
+    for row in rows:
+        key = value(row)
+        if key is None:
+            missing.append(row)
+        else:
+            present.append((key, row))
+    present.sort(key=lambda pair: pair[0], reverse=direction == "desc")
+    return [row for _, row in present] + missing
 
 
 def structure_svg(smiles):

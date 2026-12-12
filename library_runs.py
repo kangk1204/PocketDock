@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import math
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -15,7 +16,7 @@ from functools import lru_cache
 from importlib.metadata import version as package_version
 from pathlib import Path
 from statistics import fmean, pstdev
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from rdkit import Chem
 
@@ -33,9 +34,9 @@ from library_catalog import (
 from library_search import POLICY, hierarchy_plan, replay, reportable_replay
 from library_stereo import annotation
 from pose_rmsd import first_pose_sdf, pose_dispersion
-from quality import Excluded, inspect_site, prepared_environment, select_poses
+from quality import Excluded, inspect_site, overlap_names, pdbqt_xyz, prepared_environment, select_poses
 from runtime_paths import VINA, acquire
-from screening import candidates, read_candidate, screen
+from screening import candidates, csv_cell, read_candidate, screen
 from structures import site_geometry
 
 RUNS = DATA / "library_runs"
@@ -70,6 +71,16 @@ def database():
         db.close()
 
 
+def valid_job(job):
+    return isinstance(job, str) and re.fullmatch(r"[0-9a-f]{32}", job) is not None
+
+
+def timestamp(value):
+    if type(value) not in (int, float) or not 0 <= value < 253402300800:
+        raise ValueError("실행 시간을 읽을 수 없습니다.")
+    return value
+
+
 def initialize():
     RUNS.mkdir(exist_ok=True)
     with database() as db:
@@ -87,6 +98,8 @@ def initialize():
         for row in db.execute(
             "SELECT id FROM runs WHERE status IN ('running','queued')"
         ).fetchall():
+            if not valid_job(row[0]):
+                continue
             with (RUNS / (row[0] + ".lock")).open("a") as handle:
                 try:
                     acquire(handle, wait=False)
@@ -150,6 +163,16 @@ def done_rows(job, *, with_pose=False):
                 (job,),
             )
         ]
+
+
+def cpu_frozen(record, req):
+    """Preserve legacy settings and the exact CPU count of checkpointed panels."""
+    if record["context"] or "cpu" not in req:
+        return True
+    with database() as db:
+        return db.execute(
+            "SELECT 1 FROM outcomes WHERE job=? LIMIT 1", (record["id"],)
+        ).fetchone() is not None
 
 
 def run(job):
@@ -223,13 +246,29 @@ def checked_pose(metrics, source, pose, cid, pocket):
     return first_pose_sdf(pose)
 
 
+def views_path(folder, cid):
+    # Legacy IDs can be shorter than an InChIKey. Permit only a single safe stem.
+    if (not isinstance(cid, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", cid)
+            or re.fullmatch(r"(?i:con|prn|aux|nul|com[1-9]|lpt[1-9])", cid)):
+        raise ValueError("화합물 ID를 확인하세요.")
+    path = folder / (cid + ".views.json")
+    if path.is_symlink():
+        raise ValueError("포즈 경로를 확인하세요.")
+    return path
+
+
 def saved_protein(folder, site):
     if site:
         key = site["protein_sha256"]
+        if not isinstance(key, str) or not re.fullmatch("[a-f0-9]{64}", key):
+            raise ValueError("수용체 파일 ID를 확인하세요.")
         path = folder / (key + ".pdb")
     else:
         key = json.loads((folder / "site.json").read_text()).get("protein_sha256")
         path = folder / "structure.pdb"
+    if path.is_symlink():
+        raise ValueError("수용체 경로를 확인하세요.")
     data = path.read_bytes()
     if key and hashlib.sha256(data).hexdigest() != key:
         raise ValueError("저장된 수용체의 해시가 일치하지 않습니다.")
@@ -247,6 +286,7 @@ def store_protein(folder, protein):
 
 
 def store_representative(folder, work, manifest, cid):
+    path = views_path(folder, cid)
     winner = manifest["pocket"]
     comparison = manifest["comparison"]
     key = store_protein(folder, (work / "structure.pdb").read_bytes())
@@ -262,10 +302,9 @@ def store_representative(folder, work, manifest, cid):
                 "selection": v["selection"],
                 "pose": v["pose"],
             }
-        path = folder / (cid + ".views.json")
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(views))
-        tmp.replace(path)
+        with NamedTemporaryFile("w", dir=folder, delete=False) as stream:
+            json.dump(views, stream)
+        Path(stream.name).replace(path)
     return {
         "cid": cid,
         "structure": winner["sid"].upper(),
@@ -322,9 +361,14 @@ def _run(job):
             context, (row, site, geo, pdb, size, present, prepared) = prepare_fixed_run(
                 job, req, folder
             )
-        prior = {r["cid"]: r["energy"] for r in done_rows(job)}
-        conflicts = quarantine()
         adaptive = req["strategy"] == "hierarchy"
+        # A hierarchy replays earlier decisions, including failed observations.
+        # Fixed sequences can retry failures without changing the sample.
+        prior = {
+            r["cid"]: r["energy"] for r in done_rows(job)
+            if adaptive or r["status"] != "failed"
+        }
+        conflicts = quarantine()
         policy = hierarchy_plan(items, budget) if adaptive else None
         sequence = iter(items if req["strategy"] == "full" else items[:budget])
         val = None
@@ -369,6 +413,11 @@ def _run(job):
                     status, val, detail, metrics, pose = "excluded", None, "공급 구조 격리", None, None
                 elif saved:
                     status, val, detail, metrics, pose = tuple(saved)
+                    if status == "accepted" and pose:
+                        fields = json.loads(metrics or "{}")
+                        if "removed_overlap" not in fields:
+                            fields["removed_overlap"] = overlap_names(site[5], pdbqt_xyz(pose.splitlines()))
+                            metrics = json.dumps(fields)
                     stage += " · 캐시"
                 else:
                     metrics, pose, detail, val = None, None, "", None
@@ -417,6 +466,7 @@ def _run(job):
                                     work / "poses.pdbqt", len(manifest["energies"])
                                 ),
                                 **representative,
+                                removed_overlap=manifest["quality"]["removed_overlap"],
                                 poses=len(manifest["energies"]),
                                 contacts=len(report["residues"]),
                                 clashes=report["clash_pairs"],
@@ -436,6 +486,12 @@ def _run(job):
                         status = "failed"
                         detail = str(e)[:600]
                 with database() as db:
+                    # Keep the old failure until its replacement commits. INSERT
+                    # advances the same timing checkpoint as a first attempt.
+                    db.execute(
+                        "DELETE FROM outcomes WHERE job=? AND cid=? AND status='failed'",
+                        (job, cid),
+                    )
                     db.execute(
                         "INSERT INTO outcomes VALUES(?,?,?,?,?,?,?,?,?)",
                         (
@@ -522,7 +578,8 @@ def comparable_times(db, req, exclude_job=""):
     rows = db.execute(
         """SELECT o.seconds FROM outcomes o JOIN runs r ON r.id=o.job
            WHERE r.id!=? AND o.status='accepted' AND o.stage NOT LIKE '%캐시%'
-             AND o.seconds>0 AND json_extract(r.request,'$.accession')=?
+             AND typeof(o.seconds) IN ('integer','real') AND o.seconds>0
+             AND json_valid(r.request) AND json_extract(r.request,'$.accession')=?
              AND json_extract(r.request,'$.pocket') IS ?
              AND json_extract(r.request,'$.exhaustiveness')=?
              AND coalesce(json_extract(r.request,'$.padding'),4)=?
@@ -549,18 +606,16 @@ def panel_eta(db, run, req, outcomes, remaining):
         or run["step"] == "패널 결과 정리 중"
     ):
         return None
-    measured = [
-        r
-        for r in outcomes
-        if r["seconds"] and r["seconds"] > 0 and math.isfinite(r["seconds"])
+    samples = [
+        r["seconds"] for r in outcomes
+        if isinstance(r["seconds"], (int, float)) and r["seconds"] > 0
+        and math.isfinite(r["seconds"]) and "캐시" not in (r["stage"] or "")
     ]
-    uncached = [r["seconds"] for r in measured if "캐시" not in (r["stage"] or "")]
-    samples = [r["seconds"] for r in measured] if uncached else []
     source = "run"
-    if len(uncached) < 3:
+    if not samples:
         history = comparable_times(db, req, run["id"])
         if len(history) >= 3:
-            samples = uncached = history
+            samples = history
             source = "history"
     if not samples:
         return {"state": "measuring"}
@@ -572,7 +627,7 @@ def panel_eta(db, run, req, outcomes, remaining):
     checkpoint = min(stamp["checkpoint"], now) if stamp else now
     age = now - checkpoint
     # For the current compound only, use observations that lasted at least this long.
-    longer = [seconds for seconds in uncached if seconds > age]
+    longer = [seconds for seconds in samples if seconds > age]
     later_seconds = (remaining - 1) * fmean(samples)
     if not longer:
         return {
@@ -785,13 +840,23 @@ def result_rows(job):
             rank = ranks[tier]
         offers[0] = offer
         metrics = json.loads(result.get("metrics") or "{}") or {}
-        pocket = fixed.get("id") or (metrics.get("representative") or {}).get("pocket")
+        # The configured pocket is an input even when no pose passed quality review.
+        # Only a passing pose has a representative structure and pocket.
+        accepted = result.get("status") == "accepted"
+        # This is pose context, not an identity mismatch. Leave ranking intact.
+        if accepted and metrics.get("removed_overlap"):
+            flags.append("제거된 성분과 위치 겹침 · " + metrics["removed_overlap"])
+        site = (metrics.get("representative") or {}) if accepted else {}
+        common = fixed if accepted else {}
+        pocket = common.get("id") or site.get("pocket")
         if pocket and rank:
             pockets[pocket] += 1
-        site = metrics.get("representative") or {}
         result.update(
-            result_pocket=pocket if result.get("status") == "accepted" else None,
-            result_structure=site.get("structure") or fixed.get("sid"),
+            result_pocket=pocket,
+            result_structure=site.get("structure") or common.get("sid"),
+            result_method=site.get("method") or common.get("method"),
+            result_label=site.get("label") or common.get("label"),
+            compared_candidates=site.get("compared"),
             view_note="대표 포즈만 저장됨" if site.get("compared", 0) > 1 and not site.get("candidates") else "",
             products=offers, pocket_rank=pockets[pocket] if pocket and rank else None,
             stereo=stereo, tier=tier, tier_rank=rank, warnings=flags,
@@ -857,13 +922,12 @@ def csv_result(job):
             "input_smiles", "pose_inchikey", "pose_smiles", "structure_tier",
             "tier_rank", "warnings", "PAINS", "water_observations", "water_release", "pocket_rank", "product_review", "view_note",
             "heavy_atoms", "vina_le", "site_n", "site_mean", "site_sd", "site_z", "standard_exclusions",
+            "configured_structure", "configured_pocket_id", "configured_method", "configured_label",
         ]
     )
-    fixed_pocket = json.loads(getjob(job)["request"]).get("pocket")
     for r in result_rows(job):
-        site = json.loads(r["metrics"] or "{}").get("representative", {})
         offer = r["offer"]
-        writer.writerow(
+        writer.writerow(map(csv_cell,
             [
                 r[k]
                 for k in (
@@ -888,11 +952,11 @@ def csv_result(job):
                 offer["smiles"],
                 offer["evidence"],
                 r["detail"],
-                site.get("structure") or r["fixed"].get("sid"),
-                site.get("pocket", fixed_pocket),
-                site.get("method") or r["fixed"].get("method"),
-                site.get("label") or r["fixed"].get("label"),
-                site.get("compared"),
+                r["result_structure"],
+                r["result_pocket"],
+                r["result_method"],
+                r["result_label"],
+                r["compared_candidates"],
                 r["qed"],
                 r["ro5"],
                 r["solubility_uM"],
@@ -908,6 +972,7 @@ def csv_result(job):
                 json.dumps(offer.get("observations"), ensure_ascii=False), r["water_version"], r["pocket_rank"], offer["review"], r["view_note"],
                 r["heavy_atoms"], r["vina_le"], r["site_n"], r["site_mean"], r["site_sd"], r["site_z"],
                 " / ".join(r["standard_exclusions"]),
+                r["fixed"].get("sid"), r["fixed"].get("id"), r["fixed"].get("method"), r["fixed"].get("label"),
             ]
-        )
+        ))
     return "\ufeff" + out.getvalue()

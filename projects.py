@@ -11,8 +11,10 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+import catalog
 import library_runs
-from library_api import legacy
+from docking import read_state
+from library_api import CATEGORIES, PROFILES, legacy
 from runtime_paths import DATA, VERSION
 
 router = APIRouter(prefix="/api/projects")
@@ -47,47 +49,95 @@ def ligand_label(req):
     return f'{"SDF" if sdf else "SMILES"} {title} · #{digest}'
 
 
+def panel_label(req):
+    category = CATEGORIES.get(req.get("category"), "패널")
+    profile = PROFILES.get(req.get("profile"))
+    return " · ".join(filter(None, (category, profile)))
+
+
 def workbench(folder: Path):
     req = json.loads((folder / "request.json").read_text())
-    state = json.loads((folder / "state.json").read_text())
+    state = read_state(folder / "state.json")
+    if not isinstance(req, dict) or not isinstance(req.get("accession"), str):
+        raise ValueError("워크벤치 표적 정보를 읽을 수 없습니다.")
     site = state.get("winner") or {}
     if req.get("pocket") and (folder / "result.json").is_file():
         site = json.loads((folder / "result.json").read_text())["pocket"]
+        if not isinstance(site, dict):
+            raise ValueError("저장된 포켓 정보를 읽을 수 없습니다.")
+    submitted = state.get("submitted_at")
+    if submitted is None:
+        submitted = (folder / "request.json").stat().st_mtime
+    if not isinstance(site, dict):
+        raise ValueError("저장된 포켓 정보를 읽을 수 없습니다.")
     return dict(kind="workbench", ligand_label=ligand_label(req), id=folder.name, name=req["accession"], acc=req["accession"],
-                mode=req.get("mode", "manual"), status=state["status"], date=1000 * (state.get("submitted_at")
-                or (folder / "request.json").stat().st_mtime), sid=site.get("sid") or "—",
+                mode=req.get("mode", "manual"), status=state["status"], date=1000 * library_runs.timestamp(submitted), sid=site.get("sid") or "—",
                 pocket=req.get("pocket") or site.get("id"), version=None)
 
 
 @router.get("")
-def records():
-    from analysis_reports import status as report_status
-    with closing(connect()) as db:
-        notes = {(k, j): json.loads(note) for k, j, note in db.execute("SELECT * FROM notes")}
+def records(summary: bool = False):
     items = []
     skipped = 0
     with library_runs.database() as db:
-        for r in db.execute("SELECT id, request, created, status FROM runs"):
+        for r in db.execute(
+            """SELECT id, request, created, status,
+                      (SELECT count(*) FROM outcomes WHERE job=runs.id) processed
+               FROM runs"""
+        ):
             try:
                 req = json.loads(r["request"])
+                if not library_runs.valid_job(r["id"]) or not isinstance(req, dict):
+                    raise ValueError("패널 기록을 읽을 수 없습니다.")
+                library_runs.timestamp(r["created"])
                 archived = legacy(req["version"])
+                detail = panel_label(req)
             except (OSError, ValueError, KeyError, TypeError):
                 skipped += 1
                 continue
             items.append(dict(kind="library", archive=archived, id=r["id"], acc=req.get("accession", "미기록"), mode=req.get("strategy", "미기록"),
-                              date=r["created"] * 1000, pocket=req.get("pocket"),
-                              status=r["status"], version=req["version"]))
-    for path in (DATA / "jobs").glob("*/request.json"):
-        if re.fullmatch("[0-9a-f]{32}", path.parent.name):
+                              date=r["created"] * 1000, pocket=req.get("pocket"), detail=detail,
+                              status=r["status"], processed=r["processed"], version=req["version"]))
+    for folder in (DATA / "jobs").glob("*/"):
+        if re.fullmatch("[0-9a-f]{32}", folder.name):
             try:
-                items.append(workbench(path.parent))
+                items.append(workbench(folder))
             except (OSError, ValueError, KeyError, TypeError):
                 skipped += 1
+    items.sort(key=lambda item: -item["date"])
+    result = dict(version=VERSION, skipped=skipped, items=items)
+    if items and catalog.DB.is_file():
+        # Keep saved results readable while the optional name lookup is unavailable.
+        try:
+            with closing(catalog.connect()) as proteins:
+                genes = {}
+                for item in items:
+                    acc = item["acc"]
+                    if not isinstance(acc, str):
+                        continue
+                    if acc not in genes:
+                        row = proteins.execute("SELECT genes FROM proteins WHERE acc=?", (acc,)).fetchone()
+                        genes[acc] = (row[0] if row else None) or acc
+                    item["gene"] = genes[acc]
+        except sqlite3.Error:
+            result["names_unavailable"] = True
+    if summary:
+        # Direct links do not need private notes or a report file check per job.
+        return result
+    from analysis_reports import status as report_status
+    with closing(connect()) as db:
+        notes = {}
+        for k, j, note in db.execute("SELECT * FROM notes"):
+            try:
+                notes[k, j] = Note.model_validate_json(note).model_dump()
+            except ValueError:
+                notes[k, j] = {"note_unavailable": True}
     for item in items:
         if item["status"] == "complete" and not item.get("archive"):
             item["report"] = report_status(item["kind"], item["id"])
-        item.update(notes.get((item["kind"], item["id"]), Note().model_dump()))
-    return dict(version=VERSION, skipped=skipped, items=sorted(items, key=lambda x: -x["date"]))
+        item.update(Note().model_dump())
+        item.update(notes.get((item["kind"], item["id"]), {}))
+    return result
 
 
 @router.post("/{kind}/{job}")
@@ -102,7 +152,11 @@ def save(kind: Literal["library", "workbench"], job: UUID, note: Note):
     with closing(connect()) as db, db:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT note FROM notes WHERE kind=? AND job=?", (kind, job.hex)).fetchone()
-        if (json.loads(row[0])["revision"] if row else 0) != note.revision:
+        try:
+            revision = Note.model_validate_json(row[0]).revision if row else 0
+        except ValueError as exc:
+            raise HTTPException(409, "저장된 메모를 읽을 수 없어 원본을 유지했습니다.") from exc
+        if revision != note.revision:
             raise HTTPException(409, "다른 창에서 수정했습니다. 작성한 내용을 복사한 후 새로고침하세요.")
         saved = note.model_copy(update={"revision": note.revision + 1})
         db.execute("INSERT OR REPLACE INTO notes VALUES (?,?,?)", (kind, job.hex, saved.model_dump_json()))

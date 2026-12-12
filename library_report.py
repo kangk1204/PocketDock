@@ -54,7 +54,7 @@ def report_data(run, rows):
         if len(candidates) > 1:
             try:
                 alternatives = json.loads(
-                    (directory / (cid + ".views.json")).read_text()
+                    runs.views_path(directory, cid).read_text()
                 )
             except (OSError, ValueError):
                 pass  # Keep the representative accessible in incomplete archives.

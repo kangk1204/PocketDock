@@ -4,7 +4,7 @@
 
 ## One compound
 
-In **워크벤치** (Workbench), open **실행 기록** (Run history) and choose your run. A **pose** is the predicted position and orientation of the compound in a protein pocket. Check the protein and pocket IDs before comparing poses.
+Open **연구노트** (Research notes). Under **실행 기록** (Run history), **전체** (All) shows both Workbench and Library runs. Choose **워크벤치** (Workbench) to see single-compound runs and select **결과 보기** (View results). A **pose** is the predicted position and orientation of the compound in a protein pocket. Check the protein and pocket IDs before comparing poses.
 
 If you already know the four-character PDB ID, search for it in Workbench or choose **직접 검색** (Direct search) in Library. Select the matching human protein and confirm the pocket number. Search covers the local HOTPocket catalog.
 
@@ -12,8 +12,10 @@ Expand **구조와 포켓** (Structure and pocket) to check the selected residue
 
 ## A panel of compounds
 
-1. Open **라이브러리** (Library) → **실행 기록과 분석** (Runs and analysis). Select your run.
-2. Choose **결과 묶음 (.zip)** and extract the files. Open the HTML report in Edge or Chrome to explore the 3D poses offline. Open the Excel file to review the full table and run settings.
+To save the compound list before a run, open **라이브러리 → 화합물 목록** (Library → Compound list). Click a column heading to sort all matches, then click **엑셀 저장** (Save to Excel). The workbook includes every matching page in the displayed order. Sorting and searching leave the docking panel unchanged.
+
+1. Open **연구노트 → 라이브러리** (Research notes → Library) and select **결과 보기**. Each panel counts as one run, regardless of its size. If earlier library records are available, use **이전 기록만** to show just those records.
+2. Choose **Excel + 3D 보고서 ZIP** and extract the files. Open the HTML report in Edge or Chrome to explore the 3D poses offline. Open the Excel file to review the full table and run settings.
 3. If the table includes several pockets, select one under **대표 구조와 포켓** to sort by score. Click a compound to see its pose.
 
 The table keeps the score for the representative pose. When you change **구조 · 포켓** in the viewer, the 3D model and its measurements change together.
@@ -22,7 +24,10 @@ The table keeps the score for the representative pose. When you change **구조 
 
 - **Vina (kcal/mol)** estimates how favorable a pose is. Compare scores only within the same protein structure and pocket under the same settings. A lower score is more favorable in the model. Experimental binding and activity require separate measurements.
 - **Pose RMSD (Å)** describes how much the predicted poses differ from one another. A small value alone cannot establish agreement with an experimental structure.
+- **제거된 성분과 위치 겹침** lists components removed during receptor preparation that overlap the representative pose. Review their positions in the original structure. This annotation leaves scores and ranks unchanged.
 - **미기록** means the value was not saved. **미탐색** means the compound was not evaluated. Neither means zero.
+
+Report files are saved while the next calculation runs. If saving fails, open **연구노트** and click **보고서 다시 만들기**. CSV exports prefix formula-like text with an apostrophe. Numeric scores retain their sign and value.
 
 ## Comparing representative poses
 
@@ -34,7 +39,7 @@ The table keeps the score for the representative pose. When you change **구조 
 
 ## Projects and 3D images
 
-Open **연구노트** to search both workbench and library runs. Expand **실험 메모**, enter your project and notes, then press **저장**. The text export includes saved notes for the visible runs. Notes stay separate from the Excel and HTML reports.
+Open **연구노트** to search both workbench and library runs. Expand **실험 메모**, enter your project and notes, then press **저장**. The text export includes saved notes for every matching run in the selected order. Notes stay separate from the Excel and HTML reports.
 
 In the library viewer or offline HTML report, open **측정 · 시점 · 이미지 저장**. Use **거리 측정** and click two atom centers. The distance in Å comes from the displayed model. Save and restore a view within the same pose, or export a PNG up to 2,400 pixels on the long side.
 

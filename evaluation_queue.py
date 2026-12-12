@@ -109,16 +109,18 @@ class EvaluationQueue:
 
     def start(self):
         with self.lock:
+            if self.tick and not self._watcher:
+                watcher = Thread(
+                    target=self._monitor, name="execution-policy", daemon=True
+                )
+                watcher.start()
+                self._watcher = watcher
             if not self._thread:
-                self._thread = Thread(
+                thread = Thread(
                     target=self._loop, name="evaluation-dispatch", daemon=True
                 )
-                self._thread.start()
-                if self.tick:
-                    self._watcher = Thread(
-                        target=self._monitor, name="execution-policy", daemon=True
-                    )
-                    self._watcher.start()
+                thread.start()
+                self._thread = thread
 
     def _monitor(self):
         # The dispatcher is blocked while the child is calculating a panel.
@@ -151,19 +153,20 @@ class EvaluationQueue:
             future.add_done_callback(remove_cancelled)
             if not restore:
                 try:
+                    # Neither new thread can see this entry until we release the lock.
+                    self.start()
                     self._persist()
                 except Exception:
                     del self._tasks[key]
                     raise
-                self.start()
             return future
 
     def finish_restore(self):
         with self.lock:
             if not self._tasks:
                 self.paused = ""
-            self._persist()
             self.start()
+            self._persist()
 
     def _loop(self):
         while True:
@@ -249,6 +252,16 @@ class EvaluationQueue:
         with self.lock:
             entry = self._tasks.get((kind, job))
             return entry.ticket if entry else None
+
+    def describe_dispatch(self, kind, job, data):
+        """Only a waiting entry can offer its cancellation ticket to the UI."""
+        if data["status"] != "queued":
+            return
+        with self.lock:
+            if self.active == (kind, job):
+                data.update(status="running", step="계산 준비 중")
+            else:
+                data["ticket"] = self.ticket(kind, job)
 
     def reorder(self, tickets, revision):
         with self.lock:

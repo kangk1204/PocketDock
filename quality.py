@@ -109,21 +109,43 @@ def environment(kind, sid):
                 )
     reference = {}
     removed = []
+    components = []
     for chain in structure[0]:
         for res in chain:
-            if res.het_flag != "H" or res.is_water():
+            if res.het_flag != "H":
                 continue
             atoms = active_atoms(res)
+            coords = np.asarray(
+                [xyz(a) for a in atoms if a.occ >= MIN_OCCUPANCY]
+            ).reshape(-1, 3)
+            if len(coords):
+                components.append((res.name, coords))
+            if res.is_water():
+                continue
             if (chain.name, str(res.seqid), res.name) not in linked:
-                reference.setdefault(res.name, []).append(
-                    np.asarray(
-                        [xyz(a) for a in atoms if a.occ >= MIN_OCCUPANCY]
-                    ).reshape(-1, 3)
-                )
+                reference.setdefault(res.name, []).append(coords)
             removed.extend(
                 xyz(a) for a in atoms if a.element.is_metal or res.name in COFACTORS
             )
-    return reference, cKDTree(removed) if removed else None
+    return reference, cKDTree(removed) if removed else None, components
+
+
+def component_index(components, reference):
+    # Retain other copies of the same ligand elsewhere in the structure.
+    groups = [(name, xyz) for name, xyz in components if xyz is not reference]
+    if not groups:
+        return None
+    return (cKDTree(np.concatenate([xyz for _, xyz in groups])),
+            [name for name, xyz in groups for _ in xyz])
+
+
+def overlap_names(index, atoms):
+    if index is None:
+        return ""
+    tree, names = index
+    # Displaced components are context, not part of the prepared rigid receptor.
+    return ", ".join(sorted({names[i] for hits in tree.query_ball_point(atoms, 1.8)
+                             for i in hits}))
 
 
 def inspect_site(row, accession):
@@ -198,24 +220,17 @@ def inspect_site(row, accession):
             raise Excluded("실제 포켓 잔기의 pLDDT가 기준 미달")
     tree = cKDTree(points)
     labels = np.array(labels)
-    refs, removed = environment(kind, sid)
+    refs, removed, components = environment(kind, sid)
+    reference = None
     if removed is not None and removed.query(points)[0].min() < 3:
         raise Excluded("포켓이 수용체 준비에서 제거되는 금속·보조인자와 접촉")
     if row["method"] == "BioLiP2":
         # Match one ligand instance in this pocket, not a ligand elsewhere in the assembly.
-        count = max(
-            (
-                len(
-                    {
-                        labels[j]
-                        for hits in tree.query_ball_point(coords, 5)
-                        for j in hits
-                    }
-                )
-                for coords in refs.get(row["label"], [])
-            ),
-            default=0,
-        )
+        count = 0
+        for coords in refs.get(row["label"], []):
+            contacts = {labels[j] for hits in tree.query_ball_point(coords, 5) for j in hits}
+            if len(contacts) > count:
+                count, reference = len(contacts), coords
         if count < 3:
             raise Excluded("관찰 리간드와 포켓의 국소 접촉 근거 부족")
         metrics["reference_contacts"] = count
@@ -227,6 +242,7 @@ def inspect_site(row, accession):
         labels,
         {i for i, t in enumerate(tokens) if accession in targets[t]},
         removed,
+        component_index(components, reference),
     )
 
 
@@ -259,7 +275,7 @@ def prepared_environment(work, present):
 
 
 def select_poses(work, manifest, site, prepared):
-    metrics, pocket, labels, target, removed = site
+    metrics, pocket, labels, target, removed, components = site
     receptor, omitted = prepared
     expected = len(pdbqt_xyz((work / "ligand.pdbqt").read_text().splitlines()))
     output = work / "poses.pdbqt"
@@ -292,7 +308,7 @@ def select_poses(work, manifest, site, prepared):
     if not accepted:
         raise Excluded("리간드 포즈 중 충돌·포켓 접촉 기준을 통과한 포즈 없음")
     accepted.sort()
-    energy, index, _, coverage, contacts = accepted[0]
+    energy, index, best, coverage, contacts = accepted[0]
     (work / "poses_raw.pdbqt").write_text(original)
     output.write_text(
         "".join(
@@ -304,6 +320,7 @@ def select_poses(work, manifest, site, prepared):
     manifest["quality"] = dict(
         metrics,
         source_pose=index,
+        removed_overlap=overlap_names(components, pdbqt_xyz(best.splitlines())),
         accepted_poses=len(accepted),
         raw_poses=len(models),
         pocket_contact_fraction=coverage,

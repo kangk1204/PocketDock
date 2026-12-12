@@ -37,18 +37,39 @@ def notices():
     return "\n\n".join(text)
 
 
+def runtime_files():
+    def tracked_paths(*options):
+        listing = subprocess.check_output(
+            ["git", "ls-files", "-z", *options, "--", "*.py", "static"], cwd=ROOT
+        ).decode().split("\0")
+        return [p for p in listing if p and (p.startswith("static/") or
+                ("/" not in p and not p.startswith("test_")))]
+
+    untracked = tracked_paths("--others", "--exclude-standard")
+    if untracked:
+        raise ValueError("Untracked application files: " + ", ".join(untracked))
+    files = tracked_paths()
+    required = {"analysis_reports.py", "repeat_api.py", "evaluation_worker.py",
+                "static/workbench-report.html", "static/workbench-report.js"}
+    if required.difference(files):
+        raise ValueError(f"Missing application files: {sorted(required.difference(files))}")
+    if subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT):
+        if "--require-clean" in sys.argv or os.environ.get("GITHUB_ACTIONS") == "true":
+            raise ValueError("Release builds require a clean working tree")
+        print("Local build includes uncommitted tracked changes.", file=sys.stderr)
+    return files
+
+
 def build():
     if VERSION in {"0.3.0-rc.8", "0.3.0-rc.9"}:
         raise ValueError("Withdrawn release: PDB lookup fails (R-01)")
     if hashlib.sha256((ROOT / "windows/uv.exe").read_bytes()).hexdigest() != "36d6a6f3f23f538a97159440df12708d52759a2725080fba6799436688edb17e":
         raise ValueError("Unexpected uv executable")
+    files = runtime_files()
     DIST.mkdir(parents=True, exist_ok=True)
     for name in ("QuickStart-KO.pdf", "QuickStart-EN.pdf", "Release-Notes.md"):
         shutil.copyfile(ROOT / "docs" / name, DIST / name)
     (DIST / "Third-Party-Notices.txt").write_text(notices(), encoding="utf-8")
-    files = subprocess.check_output(
-        ["git", "ls-files", "--", "*.py", "static"], cwd=ROOT, text=True
-    ).splitlines()
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         shutil.copyfile(ROOT / "windows/setup.go", folder / "setup.go")
@@ -56,10 +77,7 @@ def build():
             folder / "payload.zip", "w", zipfile.ZIP_DEFLATED
         ) as archive:
             for rel in files:
-                if rel.startswith("static/") or (
-                    "/" not in rel and not rel.startswith("test_")
-                ):
-                    archive.write(ROOT / rel, rel)
+                archive.write(ROOT / rel, rel)
             for rel in (
                 "tools/af2_v1_anchors.tsv", "tools/Vina-LICENSE",
                 "README.md", "README.ko.md", "docs/Results.md", "docs/Reference-KO.md",

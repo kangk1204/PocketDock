@@ -60,7 +60,7 @@ class Preferences(BaseModel):
 def available():
     try:
         return len(psutil.Process().cpu_affinity()) or 1
-    except (AttributeError, OSError, psutil.Error):
+    except (AttributeError, NotImplementedError, OSError, psutil.Error):
         return os.cpu_count() or 1
 
 

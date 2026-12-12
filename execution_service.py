@@ -4,13 +4,14 @@ import hashlib
 import json
 import logging
 import time
+from concurrent.futures import ThreadPoolExecutor
 from statistics import median
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 
 import library_runs as runs
-from docking import JOBS, state
+from docking import JOBS, read_state, state
 from evaluation_worker import ProcessTree
 from execution_settings import Usage, available
 from runtime_paths import DATA
@@ -19,11 +20,20 @@ log = logging.getLogger(__name__)
 
 
 def read_job(job, name="request"):
-    return json.loads((JOBS / job / (name + ".json")).read_text())
+    path = JOBS / job / (name + ".json")
+    if name == "state":
+        return read_state(path)
+    data = json.loads(path.read_text())
+    if not isinstance(data, dict):
+        raise ValueError("워크벤치 작업 정보를 읽을 수 없습니다.")
+    return data
 
 
 def timing_key(req):
-    return hashlib.sha256(json.dumps(req, sort_keys=True).encode()).hexdigest()
+    # Older observations include synchronous report rendering. Leave those
+    # records intact but never combine them with compute-only observations.
+    payload = json.dumps(["compute-only-v1", req], sort_keys=True).encode()
+    return hashlib.sha256(payload).hexdigest()
 
 
 class ExecutionService:
@@ -39,7 +49,8 @@ class ExecutionService:
         self.checkpointed = None
         self.exit_callback = None
         self.generate_report = None
-        self.reporting = None
+        self.report_tree = ProcessTree()
+        self.report_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="reports")
 
     def connect_tab(self, tab, registering=False):
         with self.queue.lock:
@@ -87,6 +98,9 @@ class ExecutionService:
         q.before = self.prepare
         q.after = self.finish
         self.tree = ProcessTree()
+        if self.report_tree.stopped:
+            self.report_tree = ProcessTree()
+            self.report_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="reports")
         with q.db() as db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS timings(job TEXT PRIMARY KEY, conditions TEXT, seconds REAL)"
@@ -102,9 +116,22 @@ class ExecutionService:
                         raise ValueError("Invalid job ID")
                     if kind == "library":
                         data = runs.getjob(job)
-                        if data["status"] != "paused" or data["stop"] == 1:
+                        if data["status"] in ("complete", "cancelled", "failed"):
                             continue
-                        self.requeue(job)
+                        if data["status"] not in ("paused", "running", "queued"):
+                            raise RuntimeError(f"패널 상태를 확인할 수 없습니다. {job}")
+                        with (runs.RUNS / (job + ".lock")).open("a") as handle:
+                            try:
+                                runs.acquire(handle, wait=False)
+                            except BlockingIOError as exc:
+                                # Never replace the journal while another worker owns the panel.
+                                raise RuntimeError(
+                                    f"다른 창에서 패널을 계산 중입니다. 종료 후 다시 열어 주세요. {job}"
+                                ) from exc
+                            if data["stop"] == 1:
+                                runs.transition(job, "paused", "완료분에서 재개 가능")
+                                continue
+                            self.requeue(job)
                         dispatch_panel(job, restore=True)
                     elif kind == "workbench":
                         folder = JOBS / job
@@ -127,12 +154,12 @@ class ExecutionService:
                                 folder, "queued", "복원됨 · 같은 입력으로 처음부터 계산"
                             )
                         dispatch_job(folder, read_job(job)["mode"], restore=True)
-                except (KeyError, ValueError, FileNotFoundError):
+                except (KeyError, ValueError, TypeError, FileNotFoundError):
                     log.exception("Cannot restore incomplete job record")
             for file in JOBS.glob("*/state.json"):
                 if not q.ticket("workbench", file.parent.name):
                     try:
-                        if json.loads(file.read_text())["status"] in (
+                        if read_state(file)["status"] in (
                             "queued",
                             "running",
                         ):
@@ -142,13 +169,15 @@ class ExecutionService:
                                 "실행 중단",
                                 error="서버가 중단되었습니다. 연구노트에서 다시 실행하세요.",
                             )
-                    except (ValueError, KeyError):
+                    except (ValueError, KeyError, TypeError):
                         log.warning("Unreadable state: %s", file.parent.name)
             q.finish_restore()
 
     def stop(self):
         self.queue.shutdown(wait=False, drain=False)
         self.tree.stop()
+        self.report_tree.stop()
+        self.report_pool.shutdown(wait=True, cancel_futures=True)
         self.queue.shutdown(drain=False)
 
     def report(self, kind, job):
@@ -157,11 +186,10 @@ class ExecutionService:
             and self.queue.preferences.auto_report
             and not self.tree.stopped
         ):
-            self.reporting = (kind, job)
             try:
-                self.generate_report(kind, job)
-            finally:
-                self.reporting = None
+                return self.generate_report(kind, job)
+            except Exception:
+                log.exception("Unable to schedule report for %s/%s", kind, job)
 
     def workbench(self, folder, mode):
         self.tree.run(
@@ -170,13 +198,9 @@ class ExecutionService:
             folder / "worker.log",
             timeout=1550 if mode == "manual" else None,
         )
-        if read_job(folder.name, "state")["status"] == "complete":
-            self.report("workbench", folder.name)
 
     def panel(self, job):
         self.tree.run("library", job, runs.RUNS / (job + ".log"))
-        if runs.getjob(job)["status"] == "complete":
-            self.report("library", job)
 
     def prepare(self, kind, job):
         """Freeze CPU at first dispatch. Never change an existing panel context."""
@@ -184,6 +208,8 @@ class ExecutionService:
         if kind == "workbench":
             folder = JOBS / job
             req = read_job(job)
+            if read_job(job, "state")["status"] != "queued" or not req.get("accession"):
+                raise ValueError("실행할 작업의 입력 또는 상태를 확인할 수 없습니다.")
             if req.get("cpu") != cpu:
                 temp = folder / "request.tmp"
                 temp.write_text(json.dumps(dict(req, cpu=cpu)))
@@ -191,9 +217,11 @@ class ExecutionService:
             return True
         record = runs.getjob(job)
         req = json.loads(record["request"])
+        if not isinstance(req, dict) or not req.get("accession"):
+            raise ValueError("저장된 패널 입력을 확인할 수 없습니다.")
         if req.get("cpu", 2) == cpu:
             return True
-        if record["context"] or "cpu" not in req or runs.done_rows(job):
+        if runs.cpu_frozen(record, req):
             if req.get("cpu", 2) > cpu:
                 self.queue.pause(
                     f"기존 계산에 CPU {req.get('cpu', 2)}개가 필요합니다. 한도를 높이거나 대기를 취소하세요"
@@ -239,28 +267,43 @@ class ExecutionService:
     def finish(self, kind, job, started, error):
         message = str(error or "작업이 예기치 않게 끝났습니다.")[:500]
         if kind == "library":
-            row = runs.getjob(job)
+            try:
+                row = runs.getjob(job)
+            except KeyError:
+                log.exception("Missing panel record %s", job)
+                return False
             if row["status"] == "complete":
                 self.completed += 1
+                self.report(kind, job)
             if row["status"] == "paused" and row["stop"] == 2:
                 self.requeue(job)
                 return True
             if row["status"] in ("queued", "running"):
                 runs.transition(job, "failed", message)
         else:
-            status = read_job(job, "state")["status"]
+            try:
+                status = read_job(job, "state")["status"]
+            except (FileNotFoundError, ValueError, KeyError):
+                # Preserve unreadable files for inspection and release only this slot.
+                log.exception("Cannot finalize invalid workbench record %s", job)
+                return False
             if status in ("queued", "running"):
                 state(JOBS / job, "failed", "실행 실패", error=message)
             elif status == "complete":
                 self.completed += 1
                 seconds = max(0, time.time() - started)
-                key = timing_key(read_job(job))
+                try:
+                    key = timing_key(read_job(job))
+                except (FileNotFoundError, ValueError):
+                    log.exception("Cannot record timing for job %s", job)
+                    return False
                 with self.queue.db() as db:
                     db.execute(
                         "INSERT OR REPLACE INTO timings VALUES(?,?,?)",
                         (job, key, seconds),
                     )
                 self.times.setdefault(key, []).append(seconds)
+                self.report(kind, job)
         return False
 
     def estimate_job(self, req, started):
@@ -300,5 +343,12 @@ class ExecutionService:
             if kind == "library":
                 runs.transition(job, "cancelled", "대기 취소됨 · 다시 등록 가능")
             else:
-                state(JOBS / job, "cancelled", "대기 취소됨")
+                try:
+                    read_job(job, "state")["status"]
+                except (KeyError, ValueError, FileNotFoundError):
+                    # An unreadable state has no valid status to update. Keep the
+                    # source file untouched and cancel the journal entry by ticket.
+                    log.warning("Cancelling entry with unreadable state %s", job)
+                else:
+                    state(JOBS / job, "cancelled", "대기 취소됨")
             self.queue.cancel_waiting(kind, job, ticket)

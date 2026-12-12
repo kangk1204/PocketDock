@@ -39,10 +39,29 @@ def vina_percent(log, *, since=None):
     return None
 
 
+def read_state(path):
+    """Validate fields shared by the journal, history and progress updates."""
+    data = json.loads(path.read_text())
+    if not isinstance(data, dict) or not isinstance(data.get("status"), str):
+        raise ValueError("워크벤치 상태를 읽을 수 없습니다.")
+    created = data.get("submitted_at")
+    events = data.get("recent_steps", [])
+    # Unix seconds in the range supported by the date display (1970–9999).
+    if created is not None and (type(created) not in (int, float) or not 0 <= created < 253402300800):
+        raise ValueError("작업 접수 시각을 읽을 수 없습니다.")
+    if not isinstance(events, list) or any(
+        not isinstance(event, dict) or not isinstance(event.get("step"), str) for event in events
+    ):
+        raise ValueError("작업 진행 단계를 읽을 수 없습니다.")
+    if data.get("winner") is not None and not isinstance(data["winner"], dict):
+        raise ValueError("저장된 포켓 정보를 읽을 수 없습니다.")
+    return data
+
+
 def state(folder, status, step, **more):
     path = folder / "state.json"
     now = time.time()
-    previous = json.loads(path.read_text()) if path.exists() else {}
+    previous = read_state(path) if path.exists() else {}
     created = previous.get("submitted_at") or (
         path.stat().st_mtime if previous else now
     )

@@ -2,6 +2,7 @@
 
 import json
 from collections import Counter
+from datetime import date
 from io import BytesIO
 
 from openpyxl import Workbook
@@ -41,6 +42,61 @@ def append_row(sheet, values):
         else:
             cells.append(value)
     sheet.append(cells)
+
+
+def member_workbook(rows, *, version, category, profile, panel_size, excluded, query, sort, direction):
+    """One row per displayed compound, including the product matched by the search."""
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "화합물 목록"
+    headers = [
+        "화합물", "공급사", "SKU", "재고 기준일", "SA", "예측 logS", "약물 유사도 QED",
+        "판정", "제외 사유", "제품명", "제품 확인", "제품 URL", "InChIKey", "SMILES",
+        "분자량", "cLogP", "TPSA", "회전결합", "구조 군집", "파마코포어 군집",
+    ]
+    append_row(sheet, headers)
+    for row in rows:
+        offer = row["offers"][row["matched_offer"]]
+        checked = offer.get("checked")
+        if checked:
+            try:
+                checked = date.fromisoformat(checked)
+            except ValueError:
+                pass  # Keep the original text for older catalogues.
+        append_row(sheet, [
+            row["name"], offer["vendor"], offer["sku"], checked,
+            row.get("sa"), row.get("logS"), row.get("qed"), "제외" if excluded else "포함",
+            ", ".join(row.get("reasons") or []), offer.get("name"),
+            "구매 보류" if offer["review"] else "표준화 구조 일치", offer.get("url"),
+            row["id"], row["smiles"], row.get("mw"), row.get("logP"), row.get("tpsa"),
+            row.get("rot"), row.get("group"), row.get("pharm_group"),
+        ])
+    sheet.freeze_panes = "B2"
+    sheet.auto_filter.ref = sheet.dimensions
+    info = book.create_sheet("목록 조건")
+    names = {"name": "화합물", "supplier": "조달처 · SKU", "checked": "재고 기준일",
+             "sa": "SA", "logS": "예측 logS", "qed": "약물 유사도 QED", "decision": "판정"}
+    order = "기본 순서" if sort == "default" else names[sort] + (" 오름차순" if direction == "asc" else " 내림차순")
+    for pair in [
+        ("항목", "내용"), ("목록", "제외된 화합물" if excluded else "포함된 화합물"),
+        ("저장한 화합물 수", sheet.max_row - 1), ("카테고리", CATEGORIES[category]),
+        ("필터 강도", PROFILES[profile]), ("선택 패널 크기", panel_size),
+        ("검색어", query or "전체"), ("정렬", order), ("라이브러리 버전", version),
+        ("제품 정보", "화면에서 선택된 제품을 화합물당 하나씩 표시합니다. 재고는 확인일 기준입니다."),
+        ("빈칸", "값이 없거나 해당하지 않는 항목입니다."),
+    ]:
+        append_row(info, pair)
+    widths = [38, 20, 16, 16, 10, 14, 19, 10, 40, 36, 22, 46, 34, 52, 13, 12, 12, 12, 14, 21]
+    for tab, sizes in ((sheet, widths), (info, [22, 86])):
+        for i, width in enumerate(sizes, 1):
+            tab.column_dimensions[get_column_letter(i)].width = width
+        for cell in tab[1]:
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill = PatternFill("solid", fgColor="116D60")
+        tab.row_dimensions[1].height = 24
+    stream = BytesIO()
+    book.save(stream)
+    return stream.getvalue()
 
 
 def archive_workbook(job, request, rows):
@@ -145,8 +201,9 @@ def result_workbook(run, rows):
     counts = Counter()
     for r in rows:
         counts[r["status"]] += 1
-        metrics = json.loads(r["metrics"] or "{}")
-        site = metrics.get("representative", {})
+        metrics = json.loads(r["metrics"] or "{}") or {}
+        site = (metrics.get("representative") or {}) if r["status"] == "accepted" else {}
+        structure = (r["result_structure"] or "").upper() or None
         for rank, c in enumerate(site.get("candidates", []), 1):
             append_row(
                 comparisons,
@@ -163,9 +220,8 @@ def result_workbook(run, rows):
                 ],
             )
         if not site.get("candidates") and r["status"] == "accepted":
-            fixed = r["fixed"] if not site else dict(site, sid=site["structure"])
-            append_row(comparisons, [r["name"], r["cid"], 1, (fixed.get("sid") or "").upper(), site.get("pocket", req.get("pocket")),
-                       fixed.get("method"), fixed.get("label"), r["energy"], metrics.get("pose_rmsd_median_A")])
+            append_row(comparisons, [r["name"], r["cid"], 1, structure, r["result_pocket"],
+                       r["result_method"], r["result_label"], r["energy"], metrics.get("pose_rmsd_median_A")])
         for product in r["products"]:
             append_row(products, [r["cid"], r["name"], product.get("name"), product.get("vendor"),
                        product.get("sku"), "구매 보류" if product["review"] else "표준화 구조 일치",
@@ -189,11 +245,11 @@ def result_workbook(run, rows):
             results,
             [
                 r["name"],
-                site.get("structure") or (r["fixed"].get("sid") or "").upper(),
-                site.get("pocket", req.get("pocket")),
-                site.get("method") or r["fixed"].get("method"),
-                site.get("label") or r["fixed"].get("label"),
-                site.get("compared"),
+                structure,
+                r["result_pocket"],
+                r["result_method"],
+                r["result_label"],
+                r["compared_candidates"],
                 STATES[r["status"]],
                 r["energy"],
                 *(metrics.get(k) for k in METRICS),
@@ -254,8 +310,10 @@ def result_workbook(run, rows):
 
     info = book.create_sheet("실행 정보")
     append_row(info, ["항목", "값"])
+    fixed = rows[0]["fixed"] if rows else {}
     for key, value in [
         ("비교 방법", "대표 구조와 포켓 ID가 같은 행끼리 동일 포켓 순위를 비교하세요."),
+        ("대표 포켓", "품질을 통과한 포즈가 있을 때만 표시합니다. 실행할 때 지정한 포켓은 공통 포켓 ID에서 확인하세요."),
         ("계산 환경", json.dumps(req.get("engine"), ensure_ascii=False) if req.get("engine") else "미기록"),
         ("패널 SHA-256", run.get("panel_hash") or "미기록"),
         ("최대 화합물 수", "전체" if req["strategy"] == "full" else req.get("budget")),
@@ -275,6 +333,9 @@ def result_workbook(run, rows):
             else "지능형 공통 포켓" if req.get("smart") else "단일 포켓 고정",
         ),
         ("공통 포켓 ID", req.get("pocket")),
+        ("공통 포켓 구조", (fixed.get("sid") or "").upper() or None),
+        ("공통 포켓 방법", fixed.get("method")),
+        ("공통 포켓 이름", fixed.get("label")),
         ("라이브러리", CATEGORIES[req["category"]]),
         ("필터 강도", PROFILES[req["profile"]]),
         *([("탐색 재평가", summary)] if (summary := replay_summary(run)) else []),

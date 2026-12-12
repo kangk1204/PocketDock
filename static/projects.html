@@ -5,34 +5,88 @@
 <script defer src="/static/settings.js"></script>
 <script defer src="/static/evaluation-queue.js"></script>
 <style>
-main { padding-block:32px 60px }
-.intro {padding:28px 32px; background:linear-gradient(115deg,#103735,#226353);color:white;border-radius:18px}
-.intro h1 {margin:0;font-size:30px}
-.intro p {margin:10px 0 0;color:#e0f2e9;line-height:1.6;word-break:keep-all}
-.filters,.note-head,.meta,.controls {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.filters {margin:22px 0 12px}
-.filters input[type=search] {flex:2 1 280px}
-.filters select {flex:1 1 160px}
-.filters label, .controls label {display:inline-flex;align-items:center;gap:6px}
-input[type=checkbox] {width:17px;height:17px;accent-color:var(--teal)}
-.filters button,.controls button {width:auto;padding:11px 20px;margin:0}
-article {margin:16px 0;padding:22px 26px;overflow-wrap:anywhere}
+main {padding-block:34px 60px}
+.intro, .toolbar, .filters, .note-head, .controls, .filter-head, .repeat-tools, .source-tabs {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.intro {justify-content:space-between;gap:16px;margin-bottom:22px}
+.intro h1 {margin:0;font-size:32px}
+.intro p {margin:8px 0 0;color:#506964;word-break:keep-all}
+.toolbar button,.repeat-tools button,.repeat-tools a,#more {
+  color:#116b60;background:white;border:1px solid #c5dcd6;border-radius:9px;
+  font-size:14px;padding:8px 12px;text-decoration:none;font-weight:650
+}
+button, summary {cursor:pointer}
+button:disabled {cursor:default;opacity:.6}
+.toolbar button:hover,.repeat-tools button:hover,.repeat-tools a:hover,#more:hover {background:#eef7f5}
+.filter-head {padding:18px;gap:16px}
+.filter-head h2 {font-size:18px;margin:0}
+.source-tabs {gap:4px;padding:4px;background:#eff5f2;border-radius:12px}
+.source-tabs button {display:flex;align-items:center;justify-content:center;gap:8px;border:0;border-radius:9px;font-size:15px;font-weight:650;color:#425c57;background:transparent;padding:9px 16px}
+.source-tabs button:hover {background:#dfede7}
+.source-tabs [aria-pressed=true],.source-tabs [aria-pressed=true]:hover {color:white;background:#0a7065}
+.source-tabs span {font-size:13px;font-variant-numeric:tabular-nums;background:#dce9e3;border-radius:12px;padding:1px 8px}
+.source-tabs [aria-pressed=true] span {background:#ffffff30}
+.filters {flex:1 1 100%;min-width:0}
+.filters input[type=search] {flex:3 1 260px;min-width:0}
+.filters select {flex:1 1 140px;min-width:0}
+.filters label, .controls label, #archiveFilter {display:inline-flex;align-items:center;gap:6px;margin:0}
+.filters input, .filters select {font-size:14px;height:42px}
+input[type=checkbox] {width:17px;height:17px;margin:0;accent-color:var(--teal)}
+.controls button {width:auto;padding:10px 20px;margin:0}
+.filter-summary {display:flex;align-items:center;gap:14px;margin:12px 4px 0;font-size:14px;color:var(--muted)}
+.filter-summary:has(#count:empty):has(#reset[hidden]) {display:none}
+#items {margin-top:16px}
+#reset {font-size:14px;color:var(--teal)}
+#notice {color:#874821}
+#notice:empty {display:none}
+#empty {padding:36px 12px;text-align:center;color:#56716a;word-break:keep-all}
+#more {display:block;margin:18px auto}
+article {margin-bottom:12px;padding:19px 23px;overflow-wrap:anywhere}
 .note-head strong {font-size:19px}
-.note-head a {margin-left:auto;color:var(--teal);font-weight:700;text-decoration:none}
-.meta {font-size:13px;color:var(--muted);margin:10px 0}
-.kind {background:#e4f3ed;color:#095d51;padding:4px 10px;border-radius:6px;font-weight:650;font-size:13px}
-.ligand {font:14px/1.6 var(--mono);margin:12px 0}
+.note-head .project {font-size:14px;color:#41625b}
+.note-head a {margin-left:auto;color:#08685c;font-weight:700;text-decoration:none;padding:7px 14px;border-radius:8px;background:#e5f4ef}
+.note-head a:hover {background:#d5eee5}
+.kind {background:#eef2f1;color:#516864;padding:4px 10px;border-radius:6px;font-weight:650;font-size:13px}
+.kind[data-status=complete] {background:#def4e9;color:#076450}
+.kind[data-status=running],.kind[data-status=queued] {background:#e8f2ff;color:#1b5e91}
+.kind[data-status=failed] {background:#fff0e9;color:#943c1c}
+.kind[data-status=paused] {background:#fff1d4;color:#815006}
+.ligand {font-size:15px;margin:5px 0}
+.meta {font-size:13px;color:#516d68;font-variant-numeric:tabular-nums}
 .run-id {font:12px var(--mono);color:var(--muted)}
-article details {margin:16px 0 0;padding:14px 0 0;border:0;border-top:1px solid var(--line)}
-article summary {cursor:pointer;color:#08695f;font-weight:650}
+.note-actions {display:flex;align-items:baseline;gap:12px 22px;margin:14px 0 0;padding-top:12px;border-top:1px solid #e1ebe7}
+article details {border:0;margin:0;padding:0;flex:1;min-width:0}
+article summary {color:#08695f;font-weight:650;font-size:14px;width:fit-content}
+.note-actions:has(details[open]) {display:block}
+details[open] + .repeat-tools {margin-top:12px}
 form label {display:block;margin:12px 0}
 textarea {width:100%;min-height:100px}
-#notice {color:#7d421b} #count {color:var(--muted)} button{cursor:pointer}
-@media(max-width:640px){article,.intro {padding:18px}.filters>*{max-width:100%}.note-head a {margin-left:0}}
-.repeat-tools {display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-.repeat-tools button,.repeat-tools a {color:#116b60;background:white;border:1px solid #c5dcd6;border-radius:9px;font:inherit;font-size:14px;padding:8px 12px;text-decoration:none;font-weight:650}
-.repeat-tools button:hover,.repeat-tools a:hover {background:#eef7f5}
-.repeat-tools a {background:#e3f5ee}
+.repeat-tools {gap:8px}
+article .repeat-tools button {border:0;color:#3b5953;padding:6px 9px}
+article .repeat-tools a {padding:6px 10px}
+#templates {margin:14px 0}
+@media(max-width:800px){
+  article {padding:16px}
+  .note-actions {display:block}
+  .repeat-tools {margin-top:10px}
+  .filters {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .filters input[type=search] {grid-column:1/-1}
+  .filter-head {padding:12px}
+  .filter-head {gap:10px}
+  .source-tabs {display:grid;grid-template-columns:auto 1fr 1fr;flex:1 1 100%}
+  .source-tabs button {padding:8px}
+}
+@media(max-width:540px){
+  main {padding-top:20px}
+  .source-tabs {grid-template-columns:0.75fr 1fr 1fr}
+  .source-tabs button {flex-direction:column;gap:4px;padding:6px 2px;font-size:14px;white-space:nowrap}
+  .note-head {gap:8px}
+  .note-head strong {flex-basis:100%;order:2}
+  .note-head .project {order:3}
+  .note-head a {font-size:14px;padding:6px 10px}
+  .ligand {font-size:14px}
+  .repeat-tools {gap:6px}
+  article .repeat-tools button {padding-inline:4px}
+}
 .repeat-tools select {flex:1 1 215px;min-width:0;width:auto}
 #templates {margin:18px 0;padding:14px 18px}
 #repeat {width:min(530px,94vw);overflow-wrap:anywhere}
@@ -46,28 +100,55 @@ textarea {width:100%;min-height:100px}
 #repeat .warning {color:#9a451b}
 </style>
 <body><header><div class="navwrap"><a class="brand" href="/"><span class="logo">⬡</span>PocketDock</a>
-<nav aria-label="주 메뉴"><a class="tab" href="/">워크벤치</a><a class="tab" href="/library">라이브러리</a><a class="tab" href="/#history">실행 기록</a><a class="tab" href="/library#analysis">결과 분석</a><a class="tab current" aria-current="page" href="/projects">연구노트</a><a class="tab" href="/static/help.html">도움말</a></nav><span class="engine">AutoDock Vina <b>1.2.7</b></span></div></header>
+<nav aria-label="주 메뉴">
+          <a class="tab" href="/">워크벤치</a>
+          <a class="tab" href="/library">라이브러리</a>
+          <a class="tab current" aria-current="page" href="/projects" title="워크벤치와 라이브러리 실행 기록">연구노트</a>
+          <a class="tab" href="/static/help.html">도움말</a>
+        </nav><span class="engine">AutoDock Vina <b>1.2.7</b></span></div></header>
 <main>
-<div class="intro"><h1>연구노트</h1>
-<p>워크벤치와 라이브러리에서 실행한 실험을 한곳에서 관리하세요.<br>실험 메모에 같은 프로젝트 이름을 저장하면 실험을 모아 볼 수 있습니다. 메모는 이 PC에만 저장됩니다.</p></div>
-<details class="eval-queue" open hidden><summary>실행 관리</summary><ol></ol><p></p></details>
+<div class="intro">
+  <div><h1>연구노트</h1>
+    <p>워크벤치와 라이브러리에서 실행한 작업을 한곳에 모았어요. 여러 화합물을 한 패널로 실행하면 1건으로 표시됩니다.</p></div>
+  <div class="toolbar"><button id="refresh">새로고침</button>
+    <button id="export" disabled>노트 내보내기 (.txt)</button></div>
+</div>
 <div id="templates" class="card repeat-tools" hidden><label for="templateList">내 템플릿</label>
 <select id="templateList"></select><button id="useTemplate">템플릿으로 실행</button><button id="deleteTemplate">삭제</button></div>
-<div class="filters"><input type="search" id="search" aria-label="실행 검색" placeholder="표적, 구조, 실행 ID, 메모 검색">
-<select id="group" aria-label="프로젝트 선택"></select>
-<label><input id="starred" type="checkbox">즐겨찾기</label>
-<button class="primary" id="export" disabled>노트 내보내기 (.txt)</button></div>
-<p id="notice" role="status"></p><small id="count"></small><div id="items"></div>
+<section class="filter-head card" aria-labelledby="recordsTitle">
+  <h2 id="recordsTitle">실행 기록</h2>
+  <div class="source-tabs" role="group" aria-label="실행 종류" id="sources">
+    <button value="">전체 <span>–</span></button>
+    <button value="workbench">워크벤치 <span>–</span></button>
+    <button value="library">라이브러리 <span>–</span></button>
+  </div>
+  <label id="archiveFilter" hidden><input type="checkbox" id="archiveOnly">이전 기록만</label>
+  <div class="filters">
+    <input type="search" id="search" aria-label="실행 검색" placeholder="단백질, 화합물, 작업 번호, 메모 검색">
+    <select id="status" aria-label="실행 상태"><option value="">모든 상태</option></select>
+    <select id="group" aria-label="프로젝트 선택"></select>
+    <select id="order" aria-label="기록 정렬"><option value="new">최근 접수순</option><option value="old">오래된 접수순</option></select>
+    <label><input id="starred" type="checkbox">즐겨찾기</label>
+  </div>
+</section>
+<div class="filter-summary"><span id="count" role="status">기록을 불러오는 중…</span>
+  <button class="textbtn" id="reset" hidden>필터 초기화</button></div>
+<p id="notice" role="status"></p>
+<div id="items"></div>
+<p id="empty" class="card" hidden></p>
+<button id="more" hidden>기록 더 보기</button>
 <template id="item"><article class="card">
-<div class="note-head"><span class="kind"></span><strong></strong><a>결과 열기 →</a></div>
+<div class="note-head"><span class="kind"></span><strong></strong><span class="project"></span><a></a></div>
 <div class="ligand"></div><div class="meta"></div>
-<div class="repeat-tools"></div>
+<div class="note-actions">
 <details><summary>실험 메모</summary>
 <form><label>프로젝트 이름<input name="project" maxlength="100" list="names"></label>
 <label>실험 목적<input name="purpose" maxlength="300"></label>
 <label>메모<textarea name="memo" maxlength="5000"></textarea></label>
 <div class="run-id"></div><div class="controls"><label><input type="checkbox" name="favorite"> 즐겨찾기</label>
 <button class="primary">저장</button><output role="status"></output></div></form></details>
+<div class="repeat-tools"></div>
+</div>
 </article></template><datalist id="names"></datalist></main>
 <dialog class="preferences" id="repeat" aria-labelledby="repeatHeading">
 <div class="pref-heading"><h2 id="repeatHeading">조건 복제</h2><button id="closeRepeat" aria-label="닫기">×</button></div>

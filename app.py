@@ -26,7 +26,7 @@ import library_runs
 import projects
 import repeat_api
 from catalog import DB, ROOT, connect
-from docking import JOBS, parse_sdf, parse_smiles, state, vina_percent
+from docking import JOBS, parse_sdf, parse_smiles, read_state, state, vina_percent
 from evaluation_queue import EvaluationQueue
 from execution_service import ExecutionService, read_job
 from execution_settings import Preferences
@@ -163,47 +163,69 @@ def evaluations():
     with library_runs.database() as db, closing(connect()) as catalog:
         db.execute("BEGIN")
         for kind, job, running, ticket in snapshot:
-            seconds = None
-            if kind == "library":
-                record = db.execute("SELECT * FROM runs WHERE id=?", (job,)).fetchone()
-                req = json.loads(record["request"])
-                cpu = req.get("cpu", 2) if running or record["context"] or "cpu" not in req else threads
-                if running:
-                    progress = library_runs.panel_progress(db, record, req)
-                    eta = progress.get("eta") or {}
-                    if eta.get("finish_at"):
-                        seconds = max(0, eta["finish_at"] - now)
-                else:
-                    total = len(library_runs.members(req))
-                    n = total if req["strategy"] == "full" else min(total, req["budget"])
-                    done = db.execute("SELECT count(*) FROM outcomes WHERE job=?", (job,)).fetchone()[0]
-                    progress = {"target": n, "processed": done}
-                    key = (req["accession"], req.get("pocket"), req["padding"], req["exhaustiveness"], cpu)
-                    if key not in history:
-                        history[key] = library_runs.comparable_times(db, dict(req, cpu=cpu))
-                    if len(history[key]) >= 3:
-                        seconds = median(history[key]) * (n - done)
-                detail = library_api.CATEGORIES[req["category"]]
-                detail += " · " + {"full": "전수", "diverse": "다양성", "hierarchy": "계층"}[req["strategy"]]
-                stopping = bool(record["stop"])
-            else:
-                req = read_job(job)
-                cpu = req.get("cpu", 2) if running else threads
-                record = read_job(job, "state")
-                detail = projects.ligand_label(req)
-                progress = {}
-                stopping = (JOBS / job / "cancel").exists()
-                seconds = service.estimate_job(dict(req, cpu=cpu), started if running else 0)
-            if service.reporting == (kind, job):
-                record = {"step": "Excel과 3D 보고서 저장 중"}
+            try:
                 seconds = None
-            elif record["status"] not in ("running", "queued"):
-                continue
-            acc = req["accession"]
-            row = catalog.execute("SELECT genes FROM proteins WHERE acc=?", (acc,)).fetchone()
-            items.append(dict(kind=kind, id=job, ticket=ticket, acc=acc, detail=detail,
-                              gene=(row[0] if row else None) or acc, cpu=cpu, running=running,
-                              seconds=seconds, stopping=stopping, step=record["step"], **progress))
+                if kind == "library":
+                    record = db.execute("SELECT * FROM runs WHERE id=?", (job,)).fetchone()
+                    if record is None:
+                        raise KeyError(job)
+                    req = json.loads(record["request"])
+                    if not isinstance(req, dict):
+                        raise ValueError("패널 입력을 읽을 수 없습니다.")
+                    cpu = req.get("cpu", 2) if running or record["context"] or "cpu" not in req else threads
+                    if running:
+                        progress = library_runs.panel_progress(db, record, req)
+                        eta = progress.get("eta") or {}
+                        if eta.get("finish_at"):
+                            seconds = max(0, eta["finish_at"] - now)
+                    else:
+                        total = len(library_runs.members(req))
+                        n = total if req["strategy"] == "full" else min(total, req["budget"])
+                        done = db.execute("SELECT count(*) FROM outcomes WHERE job=?", (job,)).fetchone()[0]
+                        if done:
+                            cpu = req.get("cpu", 2)
+                        progress = {"target": n, "processed": done}
+                        key = (req["accession"], req.get("pocket"), req["padding"], req["exhaustiveness"], cpu)
+                        if key not in history:
+                            history[key] = library_runs.comparable_times(db, dict(req, cpu=cpu))
+                        if len(history[key]) >= 3:
+                            seconds = median(history[key]) * (n - done)
+                    detail = projects.panel_label(req)
+                    submitted = record["created"]
+                    stopping = bool(record["stop"])
+                else:
+                    req = read_job(job)
+                    cpu = req.get("cpu", 2) if running else threads
+                    record = read_job(job, "state")
+                    detail = projects.ligand_label(req)
+                    submitted = record.get("submitted_at")
+                    progress = {}
+                    stopping = (JOBS / job / "cancel").exists()
+                    seconds = service.estimate_job(dict(req, cpu=cpu), started if running else 0)
+                if running and record["status"] == "complete":
+                    # The worker still owns this slot while handing off its result.
+                    record = {"step": "결과 정리 중"}
+                    seconds = None
+                elif record["status"] not in ("running", "queued"):
+                    continue
+                acc = req["accession"]
+                if not isinstance(acc, str) or not acc:
+                    raise ValueError("표적 정보가 없습니다.")
+                row = catalog.execute("SELECT genes FROM proteins WHERE acc=?", (acc,)).fetchone()
+                items.append(dict(kind=kind, id=job, ticket=ticket, acc=acc, detail=detail,
+                                  date=library_runs.timestamp(submitted) * 1000 if submitted is not None else None,
+                                  mode=req.get("strategy") if kind == "library" else req.get("mode", "manual"),
+                                  pocket=req.get("pocket"),
+                                  gene=(row[0] if row else None) or acc, cpu=cpu, running=running,
+                                  seconds=seconds, stopping=stopping, step=record["step"], **progress))
+            except (OSError, KeyError, ValueError, TypeError, AttributeError, OverflowError):
+                # Keep the slot and ticket visible so a single broken input cannot
+                # hide the rest of the queue or shift another job into its place.
+                items.append(dict(
+                    kind=kind, id=job, ticket=ticket, running=running, unavailable=True,
+                    acc=None, gene=None, seconds=None, cpu=None, stopping=False,
+                    detail="저장된 작업 정보를 읽을 수 없습니다.", step="작업 정보 확인 필요",
+                ))
     finish = None
     if items and not paused and all(x["seconds"] is not None for x in items):
         finish = prefs.finish_time(now, sum(x["seconds"] for x in items))
@@ -440,17 +462,19 @@ def legacy_pose_dispersion(folder, count, include_values=False):
 
 @app.get("/api/jobs/{job}")
 def status(job: uuid.UUID):
-    data = json.loads(job_file(job, "state.json").read_text())
+    try:
+        data = read_state(job_file(job, "state.json"))
+    except (ValueError, OSError) as exc:
+        raise HTTPException(422, "저장된 워크벤치 진행 정보를 읽을 수 없습니다.") from exc
     request_file = JOBS / job.hex / "request.json"
     try:
         request_data = json.loads(request_file.read_text())
     except (OSError, ValueError):
         request_data = {}
-    data["ligand_label"] = projects.ligand_label(request_data)
+    data["ligand_label"] = projects.ligand_label(request_data if isinstance(request_data, dict) else {})
     if data["status"] in ("running", "queued"):
         data["cancel_requested"] = (JOBS / job.hex / "cancel").exists()
-    if data["status"] == "queued":
-        data["ticket"] = queue.ticket("workbench", job.hex)
+    queue.describe_dispatch("workbench", job.hex, data)
     if data["status"] == "queued" and (library_runs.RUNS / "runs.sqlite").is_file():
         with library_runs.database() as db:
             if db.execute("SELECT 1 FROM runs WHERE status='running' LIMIT 1").fetchone():

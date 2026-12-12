@@ -54,6 +54,18 @@ class IntegrityTests(TestCase):
             with self.assertRaises(ValueError):
                 runs.saved_protein(folder, site)
 
+    def test_view_files_reject_invalid_identifiers_and_symlinks(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            for cid in ("..", "../other", "A/B", "A\\B", "C:other", "NUL", "A" * 129):
+                with self.subTest(cid=cid), self.assertRaises(ValueError):
+                    runs.views_path(root, cid)
+            with self.assertRaises(ValueError):
+                runs.saved_protein(root, {"protein_sha256": "../other"})
+            with patch.object(Path, "is_symlink", return_value=True):
+                with self.assertRaises(ValueError):
+                    runs.views_path(root, "A1")
+
     def test_one_smiles_only(self):
         for value in ("CCO CCC", "CCO\nCCC", "CCO\tCCC", "CCO.CCC", "CCO name"):
             with self.subTest(value=value), self.assertRaises(HTTPException) as caught:
@@ -152,7 +164,7 @@ class IntegrityTests(TestCase):
             "smiles": "CCO",
             "interference": ["alert"],
         }
-        members = [dict(source, id=k, name=k) for k in "azbcd"]
+        members = [dict(source, id=k, name=k) for k in "azbcefd"]
         members[1]["offers"] = [dict(source["offers"][0], sku="Q1")]
         saved = [
             {
@@ -166,6 +178,9 @@ class IntegrityTests(TestCase):
             }
             for i, k in enumerate("azbc")
         ]
+        saved.extend(dict(cid=cid, status=status, stage="full", detail="reason",
+                          metrics=None, pose=None, energy=None)
+                     for cid, status in [("e", "excluded"), ("f", "failed")])
         site = {"id": 42, "sid": "1xkk", "method": "test", "label": "2"}
         with (
             patch.object(runs, "getjob", return_value=run),
@@ -188,9 +203,9 @@ class IntegrityTests(TestCase):
             rows = runs.result_rows("example")
         standard.assert_called_once_with("old", "drug", "standard")
         self.assertEqual(rows[0]["standard_exclusions"], ["예측 수용해도"])
-        self.assertEqual([r["tier_rank"] for r in rows], [1, None, 1, 2, None])
+        self.assertEqual([r["tier_rank"] for r in rows], [1, None, 1, 2, None, None, None])
         self.assertEqual(
-            [r["tier"] for r in rows], ["matched", "quarantined", "review", "matched", "unscored"]
+            [r["tier"] for r in rows], ["matched", "quarantined", "review", "matched"] + ["unscored"] * 3
         )
         with (
             patch.object(runs, "getjob", return_value=run),
@@ -199,12 +214,23 @@ class IntegrityTests(TestCase):
             csv_rows = list(
                 csv.DictReader(io.StringIO(runs.csv_result("example").lstrip("\ufeff")))
             )
+            unsafe = dict(rows[0], name="=1+1", detail="\t=1", input_smiles="-CCO",
+                          offer=dict(rows[0]["offer"], vendor=" +1", sku="@a", evidence="＝1"))
+            with patch.object(runs, "result_rows", return_value=[unsafe]):
+                literal = next(csv.DictReader(io.StringIO(runs.csv_result("example").lstrip("\ufeff"))))
+            for name in ["name", "detail", "input_smiles", "vendor", "SKU", "stock_evidence"]:
+                self.assertTrue(literal[name].startswith("'"), name)
+            self.assertEqual(literal["vina_kcal_mol"], "-9")
+            self.assertEqual(literal["logS"], "-6")
+            self.assertEqual(literal["Lipinski_violations"], "0")
         book = load_workbook(io.BytesIO(result_workbook(run, rows)))
         self.assertEqual(len(book.worksheets), 6)
-        self.assertEqual([r["pocket_rank"] for r in rows], [1, None, 2, 3, None])
+        self.assertEqual([r["pocket_rank"] for r in rows], [1, None, 2, 3, None, None, None])
         self.assertTrue(rows[1]["offer"]["review"])
         values = iter(book.worksheets[0].values)
         headers = next(values)
+        self.assertEqual(dict(book["실행 정보"].values)["공통 포켓 ID"], 42)
+        self.assertEqual([r[1] for r in list(book["구조·포켓 비교"].values)[1:]], list("azbc"))
         for r, line, csv_row in zip(rows, values, csv_rows, strict=True):
             x = dict(zip(headers, line, strict=True))
             if r["cid"] == "z":
@@ -215,7 +241,48 @@ class IntegrityTests(TestCase):
             self.assertEqual(x["동일 포켓 상대 점수"], r["site_z"])
             self.assertEqual(csv_row["standard_exclusions"], x["표준 필터 제외 사유"] or "")
             self.assertEqual(csv_row["site_z"], "" if r["site_z"] is None else str(r["site_z"]))
-            self.assertEqual(x["대표 구조"], "1XKK")
-            self.assertEqual(x["포켓 방법"], csv_row["representative_method"])
+            accepted = r["status"] == "accepted"
+            self.assertEqual(r["result_pocket"], 42 if accepted else None)
+            self.assertEqual(r["result_structure"], "1xkk" if accepted else None)
+            self.assertEqual(x["대표 구조"], "1XKK" if accepted else None)
+            self.assertEqual(x["포켓 ID"], r["result_pocket"])
+            self.assertEqual(x["포켓 방법"], "test" if accepted else None)
+            self.assertEqual(x["포켓 이름"], "2" if accepted else None)
+            self.assertEqual(csv_row["representative_method"], x["포켓 방법"] or "")
+            self.assertEqual(csv_row["representative_label"], x["포켓 이름"] or "")
+            self.assertEqual(csv_row["representative_structure"], r["result_structure"] or "")
+            self.assertEqual(csv_row["representative_pocket_id"], "42" if accepted else "")
+            self.assertEqual(csv_row["configured_pocket_id"], "42")
+            self.assertEqual(csv_row["configured_structure"], "1xkk")
             self.assertEqual(x["PAINS 간섭 경고"], "alert")
             self.assertEqual(x["등급 내 순위"], r["tier_rank"])
+
+    def test_automatic_pocket_keeps_its_identity_without_a_configured_site(self):
+        req = dict(version="old", accession="P00533", pocket=None, strategy="full",
+                   category="drug", profile="standard", exhaustiveness=4)
+        run = dict(request=json.dumps(req), id="example", status="complete")
+        offer = dict(sku="A", vendor="test", checked="2026-01-01", url="url",
+                     evidence="stock", smiles="CCO")
+        member = dict(id="a", name="sample", group=0, scaffold="", offers=[offer],
+                      sa=1, logS=-1, ro5=0, tox={}, smiles="CCO")
+        site = dict(pocket=51, structure="2abc", method="test", label="P1", compared=1)
+        result = dict(cid="a", status="accepted", stage="full", detail="", energy=-4,
+                      metrics=json.dumps(dict(representative=site)))
+        with (
+            patch.object(runs, "getjob", return_value=run),
+            patch.object(runs, "members", return_value=[member]),
+            patch.object(runs, "done_rows", return_value=[result]),
+            patch.object(runs, "property_reference", return_value=None),
+            patch.object(runs, "compound_index", return_value={}),
+            patch.object(runs, "quarantine", return_value={}),
+            patch.object(runs, "annotation", return_value={"unassigned": 0, "status": "ok"}),
+            patch.object(runs, "pose_identity", return_value=("a", "CCO")),
+        ):
+            rows = runs.result_rows("example")
+            exported = next(csv.DictReader(io.StringIO(runs.csv_result("example").lstrip("\ufeff"))))
+        self.assertEqual(exported["configured_pocket_id"], "")
+        self.assertEqual(exported["representative_pocket_id"], "51")
+        self.assertEqual(exported["compared_candidates"], "1")
+        book = load_workbook(io.BytesIO(result_workbook(run, rows)))
+        self.assertEqual(list(book["화합물별 결과"].values)[1][1:6], ("2ABC", 51, "test", "P1", 1))
+        self.assertEqual(list(book["구조·포켓 비교"].values)[1][3:7], ("2ABC", 51, "test", "P1"))

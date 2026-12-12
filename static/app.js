@@ -57,7 +57,7 @@ function modeInfo() {
         : "▷  선택한 포켓 도킹";
 }
 function placeResults(isAuto) {
-  if (isAuto && automatic()) $("autoOutput").append($("results"));
+  if (isAuto && automatic() && !$("workspace").hidden) $("autoOutput").append($("results"));
   else $("manualOutput").append($("results"));
 }
 let submitting = false,
@@ -217,8 +217,9 @@ $("addEvaluation").onclick = () => {
   if (submitting || !runId) return;
   busy = false;
   resetResults();
+  $("workspace").hidden = $("workHeading").hidden = false;
+  $("resultTitle").textContent = "도킹 결과";
   cancelState = "";
-  historyTab(false);
   modeInfo();
   evaluationQueue.watch(null);
   history.replaceState(null, "", "/");
@@ -302,7 +303,6 @@ function save() {
   } catch {
     /* Keep tracking in memory if browser storage is unavailable. */
   }
-  $("runCount").textContent = records.length;
 }
 function el(tag, text, cls) {
   const n = document.createElement(tag);
@@ -671,44 +671,6 @@ $("sdf").addEventListener("change", checkLigand);
 ["exhaust", "padding"].forEach((id) =>
   $(id).addEventListener("input", updateLaunch),
 );
-function historyTab(active) {
-  $("workspace").hidden = active;
-  $("history").hidden = !active;
-  $("results").hidden = active || !runId;
-  $("runsTab").classList.toggle("current", active);
-  $("workTab").classList.toggle("current", !active);
-  $("breadcrumb").textContent = active ? "실행 기록" : "워크벤치";
-  $("title").textContent = active ? "실행 기록" : "도킹 워크벤치";
-  if (active) {
-    $("historyList").replaceChildren();
-    if (!records.length)
-      $("historyList").append(el("p", "아직 실행한 도킹이 없습니다.", "note"));
-    for (const r of records) {
-      const b = el(
-        "button",
-        runLabel(r) +
-          " · " +
-          r.sid.toUpperCase() +
-          " · " +
-          new Date(r.date).toLocaleString("ko-KR"),
-      );
-      const badge = el("span", jobLabels[r.status] || "상태 확인", "note");
-      badge.dataset.job = r.id;
-      b.append(document.createElement("br"), badge);
-      b.onclick = () => {
-        historyTab(false);
-        observe(r.id);
-        $("results").scrollIntoView({block:"start"});
-      };
-      $("historyList").append(b);
-    }
-  } else if (viewer) {
-    viewer.resize();
-    viewer.render();
-  }
-}
-$("runsTab").onclick = () => historyTab(true);
-$("workTab").onclick = () => historyTab(false);
 function fileLink(id, filename, label) {
   const link = el("a", label);
   link.href = "/api/jobs/" + id + "/" + filename;
@@ -939,6 +901,8 @@ async function showRepresentative(id, stamp, record, job) {
         "note",
       ),
     );
+    if (q.removed_overlap)
+      body.append(el("p", "대표 포즈와 위치가 겹치는 제거 성분 · " + q.removed_overlap, "note"));
   }
   void showInteractions(body, id, stamp, info.interactions);
   if (job.screen.stopped)
@@ -1047,7 +1011,7 @@ async function observe(id) {
   clearTimeout(pollTimer);
   const stamp = ++resultVersion;
   runId = id;
-  $("results").hidden = $("workspace").hidden;
+  $("results").hidden = false;
   const body = $("resultBody");
   const record = records.find((r) => r.id === id);
   body.replaceChildren(el("p", "저장된 실행 확인 중…"));
@@ -1075,9 +1039,8 @@ async function observe(id) {
       record.status = job.status;
       save();
     }
-    const badge = $("historyList").querySelector('[data-job="' + id + '"]');
-    if (badge) badge.textContent = jobLabels[job.status] || job.status;
-    body.replaceChildren(el("p", job.step));
+    body.replaceChildren();
+    if (job.status !== "complete") body.append(el("p", job.step));
     busy = job.status === "queued" || job.status === "running";
     updateLaunch();
     if (job.screen) {
@@ -1122,6 +1085,7 @@ async function observe(id) {
       return;
     }
     if (["failed", "cancelled", "no_match"].includes(job.status)) {
+      body.prepend(el("p", runLabel(record), "note"));
       if (job.error) body.append(el("div", job.error, "error"));
       if (job.screen)
         body.append(fileLink(id, "comparison.csv", "비교 내역 CSV"));
@@ -1179,7 +1143,7 @@ async function observe(id) {
     }
     void showInteractions(body, id, stamp);
     for (const [file, label] of [
-      ["result.zip", "결과 전체 (.zip)"],
+      ["result.zip", "도킹 원본 ZIP"],
       ["poses.pdbqt", "도킹 포즈 (.pdbqt)"],
     ]) {
       const a = el("a", label);
@@ -1254,6 +1218,7 @@ async function submitPending(pending, delay = 2000) {
       signal: AbortSignal.timeout(20000),
     });
     record.id = id;
+    history.replaceState(null, "", "/?run=" + encodeURIComponent(id));
     records = [record, ...records.filter((r) => r.id !== id)];
     save();
     persistPending(null);
@@ -1333,13 +1298,21 @@ $("launch").onclick = async () => {
       status: "queued",
     };
     const pending = { data, record };
+    history.replaceState(null, "", "/");
     persistPending(pending);
     await submitPending(pending);
   } catch (e) {
     submitFailed({ name, date: submitted }, e);
   }
 };
+function openOldHistory() {
+  if (location.hash !== "#history" || new URLSearchParams(location.search).has("run")) return false;
+  location.replace("/projects");
+  return true;
+}
+window.addEventListener("hashchange", openOldHistory);
 (async () => {
+  if (openOldHistory()) return;
   try {
     viewer = createStructureViewer("viewer", { antialias: true });
     new ResizeObserver(() => {
@@ -1350,7 +1323,6 @@ $("launch").onclick = async () => {
     viewer = null;
   }
   modeInfo();
-  if (location.hash === "#history") historyTab(true);
   save();
   const stamp = queryVersion;
   let pending;
@@ -1364,36 +1336,42 @@ $("launch").onclick = async () => {
   } catch {
     /* Ignore incomplete browser history. */
   }
-  const localId = records[0]?.id;
-  const linkId = new URLSearchParams(location.search).get("run");
+  const linkId = new URLSearchParams(location.search).get("run")?.replaceAll("-", "").toLowerCase();
   let linked;
-  try {
-    const data = await api("/api/projects", {cache:"no-store", signal:AbortSignal.timeout(8000)});
-    const names = new Map(records.map(r => [r.id, r.name]));
-    const server = data.items.filter(r => r.kind === "workbench").map(
-      ({id,name,acc,mode,sid,date,pocket,status,ligand_label}) =>
-        ({id,name:names.get(id) || name,acc,mode,sid,date,pocket,status,ligand_label})
-    );
-    const known = new Set(server.map(r => r.id));
-    records = [...server, ...records.filter(r => !known.has(r.id))];
-    save();
-    if (!$("history").hidden) historyTab(true);
-  } catch {
-    $("message").textContent = "서버 기록을 불러오지 못해 이 브라우저의 기록만 표시합니다.";
-  }
-  if (!pending && linkId) {
-    linked = records.find(r => r.id === linkId);
+  if (linkId) {
+    // Opening a saved link must never submit another job from the same tab.
+    pending = null;
+    try {
+      const data = await api("/api/projects?summary=true", {cache:"no-store",signal:AbortSignal.timeout(10000)});
+      linked = data.items.find(r => r.kind === "workbench" && r.id === linkId);
+      if (linked) {
+        linked.name = linked.gene?.split(" ")[0] || linked.name || linked.acc;
+        records = [linked, ...records.filter(r => r.id !== linkId)];
+        save();
+      }
+    } catch {
+      linked = records.find(r => r.id === linkId);
+      $("message").textContent = "서버 기록을 불러오지 못했습니다. 연결을 확인해 주세요.";
+      if (!linked) return;
+    }
     if (!linked) {
       $("message").textContent = "요청한 실행 기록을 찾지 못했습니다.";
       return;
     }
   }
   if (runId || busy || submitting) return;
-  const recent =
-    pending?.record || linked ||
-    records.find((r) => ["running", "queued"].includes(r.status)) ||
-    records.find(r => r.id === localId);
-  if (recent && (pending || ["running", "queued"].includes(recent.status))) {
+  const recent = pending?.record || linked;
+  const tracking = recent && (pending || ["running", "queued"].includes(recent.status));
+  if (linked && !tracking) {
+    // A stored result owns its inputs and pose. Do not show a new form with
+    // default inputs or start a second target lookup beside it.
+    $("workspace").hidden = $("workHeading").hidden = true;
+    setRecordView(true);
+    $("resultTitle").textContent = "워크벤치 결과 · 작업 #" + linked.id.slice(0,6);
+    await observe(linked.id);
+    return;
+  }
+  if (tracking) {
     busy = true;
     submitting = Boolean(pending);
     showProgress(
@@ -1417,8 +1395,6 @@ $("launch").onclick = async () => {
   } catch (e) {
     $("message").textContent = e.message;
   }
-  if (recent && !pending && !runId && !submitting && !busy)
-    await observe(recent.id);
 })();
 
 document.addEventListener("queuechange", ({detail}) => {
@@ -1426,8 +1402,6 @@ document.addEventListener("queuechange", ({detail}) => {
     if (!item.cancelled || item.kind !== "workbench") continue;
     const record = records.find(r => r.id === item.id);
     if (record) record.status = "cancelled";
-    const badge = $("historyList").querySelector('[data-job="' + item.id + '"]');
-    if (badge) badge.textContent = jobLabels.cancelled;
   }
   if (busy && runId && detail.some(x => x.kind === "workbench" && x.id === runId)) observe(runId);
 });

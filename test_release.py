@@ -10,6 +10,47 @@ from runtime_paths import acquire
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_resume_retries_failures_without_erasing_accepted_or_changing_hierarchy(self):
+        import json
+        import library_runs as runs
+        with TemporaryDirectory() as tmp, patch.object(runs, "RUNS", Path(tmp)):
+            runs.initialize()
+            for strategy in ("full", "diverse", "hierarchy"):
+                folder = Path(tmp) / strategy
+                folder.mkdir()
+                for name in ("receptor.pdbqt", "structure.pdb"):
+                    (folder / name).touch()
+                req = {"pocket": 123, "strategy": strategy, "budget": 3}
+                rows = [dict(id=cid, name=cid, smiles="CC", offers=[], group=1,
+                             centrality=1, leaf=0, neighbors=[]) for cid in "abc"]
+                with runs.database() as db:
+                    db.execute("INSERT INTO runs(id,request,status) VALUES(?,?,'queued')",
+                               (strategy, json.dumps(req)))
+                    db.executemany("INSERT INTO outcomes(job,cid,status,energy,detail) VALUES(?,?,?,?,?)",
+                                   [(strategy, "a", "accepted", -5, "kept"),
+                                    (strategy, "b", "failed", None, "old"),
+                                    (strategy, "c", "excluded", None, "kept")])
+                with (
+                    patch.object(runs, "members", return_value=rows),
+                    patch.object(runs, "prepare_fixed_run", return_value=(strategy, (None,) * 7)),
+                    patch.object(runs, "quarantine", return_value={}),
+                    patch.object(runs, "prepare_ligand", side_effect=runs.Excluded("retry")) as prepare,
+                    patch.object(runs, "replay", return_value=None),
+                ):
+                    runs._run(strategy)
+                self.assertEqual(runs.getjob(strategy)["status"], "complete", runs.getjob(strategy)["step"])
+                outcomes = {r["cid"]: r for r in runs.done_rows(strategy)}
+                self.assertEqual(len(outcomes), 3)
+                self.assertEqual(outcomes["a"]["energy"], -5)
+                self.assertEqual(outcomes["c"]["detail"], "kept")
+                if strategy == "hierarchy":
+                    prepare.assert_not_called()
+                    self.assertEqual(outcomes["b"]["detail"], "old")
+                else:
+                    prepare.assert_called_once()
+                    self.assertEqual(outcomes["b"]["detail"], "retry")
+                    self.assertEqual(outcomes["b"]["status"], "excluded")
+
     def test_fixed_panel_resume_without_windows_symlink_privileges(self):
         import json
         import library_runs as runs
@@ -99,14 +140,16 @@ class ReleaseTests(unittest.TestCase):
         from fastapi import HTTPException
 
         data = io.BytesIO()
-        version = library_api.LIBRARY_VERSION
+        raw = b'{"procurement":"individual-sku-v1","rows":[{"id":"A"}]}'
+        version = hashlib.sha256(raw).hexdigest()[:16]
         with zipfile.ZipFile(data, "w") as archive:
-            for filename in [version + ".json", version + ".stereo.json", "current"]:
-                archive.writestr("libraries/" + filename, version if filename == "current" else "{}")
+            archive.writestr("libraries/" + version + ".json", raw)
+            archive.writestr("libraries/" + version + ".stereo.json", '{"A":{"status":"ok"}}')
+            archive.writestr("libraries/current", version)
         payload = data.getvalue()
         with TemporaryDirectory() as tmp, patch.object(library_api, "DIR", Path(tmp)), patch.object(
             library_api, "LIBRARY_ZIP_SHA256", hashlib.sha256(payload).hexdigest()
-        ):
+        ), patch.object(library_api, "LIBRARY_VERSION", version):
             current = Path(tmp) / "current"
             with self.assertRaises(HTTPException) as bad:
                 library_api.install_library(payload + b"!")
@@ -114,11 +157,33 @@ class ReleaseTests(unittest.TestCase):
             self.assertFalse(current.exists())
             library_api.install_library(payload)
             self.assertEqual(current.read_text(), version)
-            current.write_text("existing")
+            self.assertEqual(library_api.current_version(), version)
             with self.assertRaises(HTTPException) as conflict:
                 library_api.install_library(payload)
             self.assertEqual(conflict.exception.status_code, 409)
-            self.assertEqual(current.read_text(), "existing")
+            self.assertEqual(current.read_text(), version)
+            stereo = current.with_name(version + ".stereo.json")
+            listing = current.with_name(version + ".json")
+            listing.write_bytes(b"initial")
+            stereo.write_bytes(b"initial stereo")
+            with patch.object(library_api, "STEREO_DIGESTS", {version: "bad"}):
+                with self.assertRaises(HTTPException) as failure:
+                    library_api.install_library(payload)
+                self.assertEqual(failure.exception.status_code, 422)
+                self.assertEqual(listing.read_bytes(), b"initial")
+                self.assertEqual(stereo.read_bytes(), b"initial stereo")
+            library_api._checked_version.cache_clear()
+            library_api.install_library(payload)
+            for path in (current, listing, stereo):
+                path.write_text("damaged")
+                self.assertIsNone(library_api.current_version())
+                library_api.install_library(payload)
+                self.assertEqual(library_api.current_version(), version)
+                self.assertIn("damaged", [p.read_text() for p in Path(tmp).glob("recovery-*/" + path.name)])
+                path.unlink()
+                self.assertIsNone(library_api.current_version())
+                library_api.install_library(payload)
+                self.assertEqual(library_api.current_version(), version)
 
     def test_setup_imports_only_verified_team_zip_when_missing(self):
         import launcher
@@ -138,8 +203,11 @@ class ReleaseTests(unittest.TestCase):
                 install.assert_called_once_with(b"invalid")
                 current.parent.mkdir()
                 current.write_text("existing")
-                launcher.import_team_library()
+                with patch.object(library_api, "current_version", return_value="valid"):
+                    launcher.import_team_library()
                 install.assert_called_once()
+                launcher.import_team_library()
+                self.assertEqual(install.call_count, 2)
                 self.assertEqual(current.read_text(), "existing")
 
     def test_tampered_pose_or_wrong_selection(self):
@@ -251,7 +319,10 @@ class ReleaseTests(unittest.TestCase):
             app.state.library_worker.poll.return_value = 1
             self.assertEqual(status()["stage"], "unavailable")
             (Path(folder) / "current").write_text("test-version")
-            self.assertEqual(status()["stage"], "ready")
+            self.assertEqual(status()["stage"], "unavailable")
+            self.assertIn("손상", status()["detail"])
+            with patch.object(library_api, "current_version", return_value="a"*16):
+                self.assertEqual(status()["stage"], "ready")
 
     def test_scope_before_paging_and_scaffold_selection(self):
         import uuid

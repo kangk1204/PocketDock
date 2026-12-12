@@ -100,11 +100,13 @@ def open_when_ready(server, stop, installing):
 
 def import_team_library():
     folder = os.environ.get("POCKETDOCK_SETUP_DIR")
-    if not folder or not Path(folder).is_absolute() or (DATA / "libraries/current").exists():
+    if not folder or not Path(folder).is_absolute():
         return
     from fastapi import HTTPException
-    from library_api import install_library
+    from library_api import current_version, install_library
 
+    if current_version():
+        return
     try:
         with (Path(folder) / "PocketDock-Library-20261211.zip").open("rb") as stream:
             payload = stream.read(2_000_001)
@@ -210,7 +212,7 @@ if __name__ == "__main__":
                 if status == 403:
                     raise SystemExit(
                         "외부 사이트에서 화합물 자료 다운로드를 거부했습니다(HTTP 403). "
-                        "서버 창을 열어 두세요. 라이브러리 → 설정 → 화합물 목록 ZIP 열기에서 "
+                        "서버 창을 열어 두세요. 라이브러리 → 화합물 목록 ZIP 열기에서 "
                         "연구팀 Notion 2장의 ② 화합물 목록 ZIP을 선택하세요."
                     ) from None
                 raise

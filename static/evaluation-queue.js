@@ -1,6 +1,72 @@
 "use strict";
+// The two result renderers use different URLs but belong to the same record list.
+function setRecordView(open) {
+  const current = open ? "/projects" : location.pathname;
+  for (const link of document.querySelectorAll("header nav a")) {
+    const active = link.pathname === current;
+    link.classList.toggle("current", active);
+    if (active) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  const back = document.querySelector(".back-to-records");
+  back.hidden = !open;
+  back.onclick = event => {
+    // Restore the search and scroll position only when the list was the previous page.
+    const nav = window.navigation;
+    const previous = nav?.currentEntry && nav.entries()[nav.currentEntry.index - 1]?.url;
+    if (!previous || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const page = new URL(previous);
+    if (page.origin !== location.origin || page.pathname !== "/projects") return;
+    event.preventDefault();
+    history.back();
+  };
+}
+
 // The server owns ordering across tabs and across both evaluation types.
 const evaluationQueue = (() => {
+  // A run's progress dialog belongs to its page. The queue can be opened
+  // independently, including while editing a note or setting up another run.
+  const progressDialog = document.querySelector("dialog.run-progress");
+  const bar = document.createElement("div");
+  bar.className = "queue-bar";
+  bar.hidden = true;
+  bar.innerHTML = `
+    <div class="queue-strip">
+      <strong>실행 대기열</strong>
+      <span class="queue-state" role="status"></span>
+      <span class="queue-active"></span>
+      <button type="button" id="openQueue" aria-haspopup="dialog" aria-controls="queueDialog">대기열 열기</button>
+    </div>`;
+  document.querySelector("header").after(bar);
+  new ResizeObserver(() => {
+    document.documentElement.style.setProperty("--queue-bar-height", bar.offsetHeight + "px");
+  }).observe(bar);
+  const overview = document.createElement("dialog");
+  overview.id = "queueDialog";
+  overview.className = "run-progress";
+  overview.setAttribute("aria-labelledby","queueTitle");
+  overview.innerHTML = `
+    <div class="between progress-heading">
+      <h2 id="queueTitle" tabindex="-1" autofocus>실행 대기열</h2>
+      ${location.pathname === "/projects" ? "" : '<a class="notes-link" href="/projects">연구노트 열기</a>'}
+      <button type="button" class="queue-close">닫기</button>
+    </div>
+    <div class="progress-body">
+      <p class="queue-message" role="status" hidden></p>
+      <details class="eval-queue" open hidden><summary>실행 순서</summary><ol aria-label="작업 실행 순서"></ol><p></p></details>
+    </div>`;
+  document.body.append(overview);
+  const overviewTray = overview.querySelector(".eval-queue");
+  const message = overview.querySelector(".queue-message");
+  bar.querySelector("button").onclick = () => {
+    overviewTray.open = true;
+    overview.showModal();
+    if (latest) render(overviewTray, latest);
+    overviewTray.querySelector("ol").scrollTop = 0;
+    overview.scrollTop = 0;
+    refresh();
+  };
+  overview.querySelector(".queue-close").onclick = () => overview.close();
   const trays = [...document.querySelectorAll(".eval-queue")];
   let current = null, timer, revision = 0;
   const element = (tag, cls, text = "") => Object.assign(document.createElement(tag), {className:cls, textContent:text});
@@ -12,15 +78,31 @@ const evaluationQueue = (() => {
     node.onclick = click;
     return node;
   };
-  function duration(seconds) {
-    const minutes = Math.max(1, Math.ceil(seconds / 60));
-    return "약 " + (minutes >= 60 ? Math.floor(minutes / 60) + "시간 " : "") +
-      (minutes % 60 ? (minutes % 60) + "분" : "");
+  const percentFormat = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 1 });
+  function panelPercent(processed, target) {
+    if (processed >= target) return "100%";
+    const rate = 100 * processed / target;
+    if (rate > 0 && rate < 0.1) return "0.1% 미만";
+    return percentFormat.format(Math.min(rate, 99.9)) + "%";
+  }
+  function durationText(seconds) {
+    if (seconds < 60) return "1분 미만";
+    const minutes = Math.ceil(seconds / 60);
+    const hours = Math.floor(minutes / 60);
+    if (hours >= 24) return "약 " + Math.floor(hours / 24) + "일" + (hours % 24 ? " " + hours % 24 + "시간" : "");
+    if (!hours) return "약 " + minutes + "분";
+    return "약 " + hours + "시간" + (minutes % 60 ? " " + minutes % 60 + "분" : "");
   }
   async function change(path, body, method = "POST") {
-    const res = await fetch("/api/queue/" + path, {
-      method, headers:{"Content-Type":"application/json"},body:JSON.stringify(body)
-    });
+    let res;
+    try {
+      res = await fetch("/api/queue/" + path, {
+        method, headers:{"Content-Type":"application/json"},body:JSON.stringify(body),
+        signal:AbortSignal.timeout(15000)
+      });
+    } catch {
+      throw Error("처리 여부를 확인하지 못했습니다. 최신 대기열을 확인하세요.");
+    }
     if (!res.ok) throw Error(res.status === 409 ? "다른 창에서 변경됐습니다. 최신 순서를 확인하세요." : "서버에서 변경을 확인하지 못했습니다.");
     return res.json();
   }
@@ -45,7 +127,7 @@ const evaluationQueue = (() => {
     const group = element("div","eval-move");
     const input = element("input","");
     input.type = "checkbox";
-    input.setAttribute("aria-label", item.acc + " #" + item.id.slice(0,6) + " 선택");
+    input.setAttribute("aria-label", (item.acc || "작업") + " #" + item.id.slice(0,6) + " 선택");
     input.onchange = () => {
       if (input.checked) selected.add(key);
       else selected.delete(key);
@@ -107,8 +189,7 @@ const evaluationQueue = (() => {
     if (!targets.length) return;
     const one = targets[0];
     const question = targets.length === 1
-      ? (one.gene || one.acc).split(" ")[0] + " · " + (one.kind === "library" ? "패널" : "워크벤치") +
-        " · #" + one.id.slice(0,6) + " 대기를 취소할까요?"
+      ? label(one) + " · #" + one.id.slice(0,6) + " 대기를 취소할까요?"
       : "대기 중인 " + targets.length + "건을 모두 취소할까요?";
     if (!window.confirm(question + "\n이미 계산을 시작한 작업은 계속 진행됩니다.")) return;
     targets.forEach(x => pending.add(x.ticket));
@@ -128,62 +209,137 @@ const evaluationQueue = (() => {
     refresh();
     document.dispatchEvent(new CustomEvent("queuechange", {detail:targets}));
   }
-  function render(tray, data) {
-    const {items, capacity, paused, usage, finish_at, preferences} = data;
-    tray.hidden = !items.length && !paused && !tray.querySelector(".eval-notice");
-    if (tray.hidden) return;
+  // Both the live queue and saved results use the same identifiers and labels.
+  const modes = {manual:"포켓 지정",auto:"자동 비교",all:"전체 비교",full:"전수 도킹",diverse:"다양성 표본",hierarchy:"계층 탐색"};
+  const keyOf = item => item.kind + "/" + item.id;
+  const label = item => (String(item.gene || item.acc || "").split(" ")[0] || "작업 정보 없음") +
+    " · " + (item.kind === "library" ? "패널" : "워크벤치");
+  function detail(item) {
+    const input = item.ligand_label || item.detail || "";
+    const description = item.kind === "workbench" ? input.replace(/ · #([a-f0-9]{12})$/, " · 화합물 #$1") : input;
+    return [modes[item.mode], description].filter(Boolean).join(" · ");
+  }
+  const linkTo = item => (item.kind === "workbench" ? "/?run=" : "/library?run=") + encodeURIComponent(item.id);
+  function receipt(item) {
+    const fields = [];
+    if (item.date) {
+      const d = new Date(item.date);
+      const date = d.toDateString() !== new Date().toDateString() ? d.toLocaleDateString("ko-KR") + " " : "";
+      fields.push(date + d.toLocaleTimeString("en-GB",{hourCycle:"h23"}) + " 접수");
+    }
+    fields.push("작업 #" + item.id.slice(0,6));
+    return fields.join(" · ");
+  }
+
+  function queueState({items, paused, night_wait}) {
     const active = items.find(x => x.running);
     const waiting = items.length - Number(!!active);
-    const position = items.findIndex(x => x.id === current);
+    const info = paused ? (active ? "중단 준비 중" : "일시 중단") :
+      night_wait ? (active ? "야간 종료 준비 중" : "야간 시작 대기") :
+      active ? "계산 중 1건" : items.length ? "시작 준비 중" : "대기 없음";
+    return {active, waiting, status: items.length ? info + " · 대기 " + waiting + "건" : info};
+  }
+  function renderBar(data) {
+    const {active, status} = queueState(data);
+    const count = data.items.length;
+    bar.hidden = !count && !data.paused;
+    const state = bar.querySelector(".queue-state");
+    if (state.textContent !== status) state.textContent = status;
+    bar.querySelector(".queue-active").textContent = active ? label(active) +
+      (active.target ? " · " + panelPercent(active.processed,active.target) : "") : "";
+    message.hidden = !!count;
+    message.textContent = count ? "" : data.paused ?
+      "대기 중인 작업이 없습니다. 새 작업을 바로 시작하려면 전체 재개를 누르세요." :
+      "실행 중이거나 대기 중인 작업이 없습니다. 끝난 작업은 연구노트에서 확인하세요.";
+  }
+  function render(tray, data) {
+    // Keep the compact bar live without rebuilding up to 100 hidden rows.
+    if (tray === overviewTray && !overview.open) return;
+    const {items, capacity, paused, usage, finish_at, preferences} = data;
+    tray.hidden = !items.length && !paused && !tray.querySelector(".eval-notice");
+    if (tray.hidden) {
+      tray.querySelector("ol").replaceChildren();
+      return;
+    }
+    const {waiting, status} = queueState(data);
+    const position = items.findIndex(x => keyOf(x) === current);
     const summary = tray.querySelector("summary");
-    const info = !items.length && !paused ? "대기 없음" : paused ? (active ? "중단 준비 중" : "일시 중단") : data.night_wait ? (active ? "야간 종료 준비 중" : "야간 시작 대기") : active ? "계산 중 1건" : "시작 준비 중";
+    const list = tray.querySelector("ol");
     const mode = {normal:"일반", continuous:"연속 실행", night:"야간 " + preferences.start + "–" + preferences.end}[preferences.mode];
-    summary.textContent = "실행 관리  ·  " + mode + "  ·  " + info + "  ·  대기 " + waiting + "건  ·  이번 세션 완료 " + data.completed + "건" +
-      (position > 0 ? "  ·  내 앞에 " + position + "건" : "");
+    summary.textContent = "실행 순서";
+    summary.append(element("span","eval-summary",status));
+    if (data.completed) summary.append(element("span","eval-completed","앱을 연 뒤 " + data.completed + "건 완료"));
     let tools = tray.querySelector(".eval-tools");
     if (!tools) {
+      const guide = element("div","eval-guide");
+      guide.append(element("span","eval-help"),button("eval-locate","",()=>{
+        const target = list.querySelector(".is-selected");
+        if (!target) return;
+        list.scrollTop += target.getBoundingClientRect().top - list.getBoundingClientRect().top;
+        target.querySelector("a").focus({preventScroll:true});
+      }));
+      list.before(guide);
       tools = element("div","eval-tools");
       tools.append(element("span","eval-stats"),
         button("eval-toggle","",()=>command("control",{action:latest.paused ? "resume" : "pause"})),
         button("eval-selected","",()=>cancel(latest.items.filter(x=>selected.has(x.ticket)))),
         button("eval-clear","",()=>cancel(latest.items.filter(x=>!x.running))));
-      summary.after(tools);
+      list.after(tools);
     }
+    const locate = tray.querySelector(".eval-locate");
+    locate.hidden = position < 0;
+    if (position >= 0) locate.textContent = "보고 있는 작업 " + (position+1) + "번째" +
+      (position ? " · 앞에 " + position + "건" : "") + " ↓";
+    tray.querySelector(".eval-help").textContent = paused ? "전체 재개를 누르면 위에서부터 이어서 실행합니다." :
+      data.night_wait ? "야간 시간에 위에서부터 한 건씩 실행합니다." :
+      "위에서부터 한 건씩 자동으로 실행합니다.";
     tools.querySelector(".eval-toggle").textContent = paused ? "전체 재개" : "전체 일시 중단";
     const select = tools.querySelector(".eval-selected"), clear = tools.querySelector(".eval-clear");
     select.hidden = selected.size === 0;
     select.textContent = "선택 취소 (" + selected.size + "건)";
     clear.hidden = waiting < 2;
     clear.textContent = "대기 전체 취소 (" + waiting + "건)";
-    tools.querySelector(".eval-stats").textContent = (paused ? paused : finish_at ?
+    tools.querySelector(".eval-stats").textContent = (paused || (finish_at ?
       "전체 완료 예상 " + new Date(finish_at*1000).toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}) :
-      "전체 예상 시간 확인 중") + "  ·  CPU " + (usage.cpu ?? "–") + "% (설정 " + preferences.cpu_percent +
+      "전체 예상 시간 확인 중")) + "  ·  CPU " + (usage.cpu ?? "–") + "% (설정 " + preferences.cpu_percent +
       "%)  ·  메모리 " + usage.memory_mb + " MB";
-    const list = tray.querySelector("ol");
     const existing = new Map([...list.children].map(row => [row.dataset.job, row]));
     let rank = 0;
     for (const [i, item] of items.entries()) {
       const key = item.ticket;
       let row = existing.get(key);
+      if (row && row.classList.contains("is-unavailable") !== !!item.unavailable) {
+        row.remove();
+        row = null;
+      }
       if (!row) {
         row = element("li", "eval-item");
+        row.classList.toggle("is-unavailable", !!item.unavailable);
         row.dataset.job = key;
         const link = element("a", "eval-link");
         link.draggable = false;
-        link.href = (item.kind === "library" ? "/library?run=" : "/?run=") + item.id;
-        link.append(element("span","eval-rank"), element("span","eval-title"), element("span","eval-info"), element("span","eval-meta"));
+        if (!item.unavailable) link.href = linkTo(item);
+        const copy = element("div","eval-copy");
+        copy.append(element("strong","eval-title"),element("span","eval-viewing","보고 있는 작업"),
+          element("div","eval-info",detail(item)),element("div","eval-time",receipt(item)));
+        link.append(element("span","eval-number"), element("span","eval-rank"), copy, element("span","eval-meta"));
         row.append(link);
       }
       existing.delete(key);
       const link = row.firstChild;
-      const [badge, title, info, meta] = link.children;
-      const isCurrent = item.id === current;
+      const [number, badge, copy, meta] = link.children;
+      link.title = "작업 " + item.id + (item.pocket ? " · 포켓 " + item.pocket : "");
+      const isCurrent = keyOf(item) === current;
       row.classList.toggle("is-running",item.running);
       row.classList.toggle("is-selected",isCurrent);
+      link.setAttribute("aria-current",String(isCurrent));
+      copy.querySelector(".eval-viewing").hidden = !isCurrent;
       if (!item.running) {
         if (!row.querySelector(".eval-move")) controls(item, row);
         row.dataset.index = rank++;
-        const [box, up, down] = row.querySelector(".eval-move").children;
+        const group = row.querySelector(".eval-move");
+        group.hidden = waiting === 1 && !selected.has(key);
+        const [box, up, down] = group.children;
         box.checked = selected.has(key);
         up.disabled = rank === 1;
         down.disabled = rank === waiting;
@@ -192,10 +348,11 @@ const evaluationQueue = (() => {
         row.draggable = false;
         row.ondragstart = row.ondragover = row.ondrop = null;
       }
-      badge.textContent = item.stopping ? "중단 요청" : item.running ? "계산 중" : "대기 " + rank;
-      title.textContent = item.gene.split(" ")[0] + " · " + (item.kind === "library" ? "패널" : "워크벤치");
-      info.textContent = "#" + item.id.slice(0,6) + " · " + item.detail;
-      info.title = info.textContent;
+      number.textContent = i+1;
+      const next = !item.running && rank === 1 && !paused && !data.night_wait;
+      row.classList.toggle("is-next",next);
+      badge.textContent = item.stopping ? "중단 요청" : item.running ? "계산 중" : next ? "다음" : "대기";
+      copy.querySelector(".eval-title").textContent = label(item);
       if (item.running && item.target) {
         const bar = row.querySelector("progress") || element("progress","eval-progress");
         bar.setAttribute("aria-label", item.acc + " 패널 처리율");
@@ -203,27 +360,31 @@ const evaluationQueue = (() => {
         bar.value = item.processed;
         if (!bar.parentNode) row.append(bar);
       }
-      let button = row.querySelector(".eval-cancel");
+      let cancelButton = row.querySelector(".eval-cancel");
       if (item.running || item.stopping) {
-        button?.remove();
-      } else if (!button) {
-        button = element("button","eval-cancel","취소");
-        button.type = "button";
-        button.dataset.ticket = key;
-        button.setAttribute("aria-label", title.textContent + " #" + item.id.slice(0,6) + " 대기 취소");
-        button.onclick = () => cancel([item]);
-        row.append(button);
+        cancelButton?.remove();
+      } else if (!cancelButton) {
+        cancelButton = button("eval-cancel","취소",() => cancel([item]));
+        cancelButton.dataset.ticket = key;
+        cancelButton.setAttribute("aria-label", label(item) + " #" + item.id.slice(0,6) + " 대기 취소");
+        row.append(cancelButton);
       }
       const parts = [];
-      if (item.target) parts.push(item.running ? Math.floor(100 * item.processed / item.target) + "% · " + item.processed + "/" + item.target + "종" : item.target + "종");
-      parts.push(item.seconds == null ? "예상 시간 확인 중" : duration(item.seconds) + (item.running ? " 남음" : ""));
-      if (item.running) parts.push(item.step + " · CPU " + item.cpu + "개");
-      meta.textContent = [...parts, isCurrent ? "보고 있는 작업" : "보기 ›"].join(" · ");
+      if (item.target) {
+        parts.push(item.running ? panelPercent(item.processed, item.target) + " · " + item.processed + "/" + item.target + "종" : item.target + "종");
+      }
+      if (item.unavailable) parts.push("작업 정보 확인 필요");
+      else parts.push(item.seconds == null ? "예상 시간 확인 중" : durationText(item.seconds) + (item.running ? " 남음" : " 소요"));
+      meta.replaceChildren(element("strong","",parts.join(" · ")));
+      if (!item.unavailable) {
+        if (item.running) meta.append(element("div","eval-step",item.step + " · CPU " + item.cpu + "개"));
+        if (!isCurrent) meta.append(element("span","eval-open","진행 상황 보기 ›"));
+      }
       if (list.children[i] !== row) list.insertBefore(row,list.children[i] || null);
     }
     for (const row of existing.values()) row.remove();
     syncButtons();
-    tray.querySelector("p").textContent = items.length + " / " + capacity + "건 · " +
+    tray.querySelector("p").textContent = mode + " · " + items.length + " / " + capacity + "건 · " +
       (items.length >= capacity ? "대기열이 가득 찼습니다. 한 건이 끝나면 추가할 수 있어요." :
        preferences.mode === "normal" ? "마지막 탭을 닫으면 30초 후 중단을 요청합니다. 현재 화합물이나 워크벤치 작업은 마칩니다." :
        "탭을 닫아도 계산합니다. 검은 서버 창은 열어 두세요.") +
@@ -232,34 +393,57 @@ const evaluationQueue = (() => {
   async function refresh() {
     clearTimeout(timer);
     const stamp = ++revision;
-    let delay = 8000;
+    let delay = 8000, missingQueue = false;
     try {
       if (!document.hidden) {
         const res = await fetch("/api/queue", {cache:"no-store",signal:AbortSignal.timeout(5000)});
+        missingQueue = res.status === 404;
         if (!res.ok) throw Error();
         const data = await res.json();
         if (stamp !== revision) return;
-        const wasActive = latest?.items.some(x=>x.running);
+        const previous = latest;
         latest = data;
-        if (wasActive && !data.items.some(x=>x.running)) document.dispatchEvent(new Event("queueidle"));
+        if (!previous || previous.revision !== data.revision)
+          document.dispatchEvent(new CustomEvent("queuestatuschange", {detail:data.items}));
         const {items} = data;
         for (const key of selected) if (!items.some(x=>x.ticket===key && !x.running)) selected.delete(key);
-        for (const tray of trays) render(tray, data);
+        renderBar(data);
+        for (const tray of trays) {
+          tray.inert = false;
+          render(tray, data);
+        }
         if (items.length) delay = 2500;
       }
     } catch {
-      if (stamp === revision) for (const tray of trays)
+      if (stamp !== revision) return;
+      bar.hidden = false;
+      const restart = "현재 서버에서 대기열을 열 수 없어요. 계산이 끝나면 서버 창을 닫고 새 버전으로 다시 실행하세요.";
+      bar.querySelector(".queue-state").textContent = missingQueue ? restart : "연결 확인 중";
+      bar.querySelector(".queue-active").textContent = "";
+      message.hidden = false;
+      message.textContent = missingQueue ? restart : "대기열을 새로 불러오지 못했습니다. 서버 창이 열려 있는지 확인하세요. 잠시 후 다시 시도합니다." +
+        (latest?.items.length ? " 아래는 마지막으로 확인한 순서입니다." : "");
+      for (const tray of trays) {
+        tray.inert = true;
         tray.querySelector("summary").textContent = "대기열 연결 확인 중 · 마지막 조회 결과";
+      }
     } finally {
       if (stamp === revision) timer = setTimeout(refresh,delay);
     }
   }
   document.addEventListener("settingschange",refresh);
   document.addEventListener("visibilitychange",refresh);
+  window.addEventListener("pageshow", e => { if (e.persisted) refresh(); });
   refresh();
-  return {refresh, cancel, watch(id) {
-    if (current === id) return;
-    current = id;
+  return {refresh, cancel, panelPercent, durationText, watch(id) {
+    const key = id ? (document.body.classList.contains("library-page") ? "library/" : "workbench/") + id : null;
+    if (current === key) return;
+    current = key;
+    if (key && progressDialog) {
+      const tray = progressDialog.querySelector(".eval-queue");
+      tray.open = true;
+      tray.querySelector("ol").scrollTop = 0;
+    }
     refresh();
   }};
 })();

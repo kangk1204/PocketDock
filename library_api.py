@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import shutil
 import sqlite3
 import tempfile
 import time
@@ -24,16 +25,17 @@ from library_catalog import (
     DIR,
     PROFILES,
     compound_index,
+    member_list,
     panel,
     preview_item,
     products,
     snapshot,
     structure_svg,
 )
-from library_excel import archive_workbook
+from library_excel import archive_workbook, member_workbook
 from library_report import export_results
 from library_sources import SOURCE, confirm
-from library_stereo import annotation
+from library_stereo import annotation, records as stereo_records
 from quality import Excluded, catalog_check, inspect_site
 from runtime_paths import acquire
 from screening import QUALITY_BATCH, QUICK_TRIES, candidates, quality_order, quick_order
@@ -83,15 +85,104 @@ def require_skus(version):
 def require(job):
     try:
         data = runs.getjob(job.hex)
-        require_skus(json.loads(data["request"])["version"])
-        return data
     except KeyError as e:
         raise HTTPException(404, "라이브러리 실행을 찾을 수 없습니다.") from e
+    try:
+        req = json.loads(data["request"])
+        version = req["version"]
+        if not isinstance(version, str):
+            raise ValueError("Invalid panel version")
+    except (ValueError, KeyError, TypeError) as e:
+        raise HTTPException(422, "저장된 패널 입력을 읽을 수 없습니다.") from e
+    require_skus(version)
+    return data
 
 
 # Only this audited ZIP is accepted. No user-supplied filenames are extracted.
 LIBRARY_ZIP_SHA256 = "f508bcc2d36f7d800f679e540039d1ac98643981b86189cc76094595e057b7b2"
 LIBRARY_VERSION = "a716e4fa4a4a4913"
+STEREO_DIGESTS = {
+    LIBRARY_VERSION: "8c6c8f208eb24b50223283d4e91957a28e06af278a09918b56378ed381358dc4",
+}
+
+
+def current_version():
+    """Recheck on file replacement, including recovery without restarting the app."""
+    try:
+        pointer = DIR / "current"
+        if pointer.is_symlink() or pointer.stat().st_size > 128:
+            return None
+        version = pointer.read_text().strip()
+        if len(version) != 16 or any(c not in "0123456789abcdef" for c in version):
+            return None
+        signature = []
+        for suffix in (".json", ".stereo.json"):
+            path = DIR / (version + suffix)
+            stat = path.stat()
+            if not path.is_file() or path.is_symlink():
+                return None
+            signature.append((stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
+        return _checked_version(DIR, version, tuple(signature))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+@lru_cache(maxsize=4)
+def _checked_version(folder, version, signature):
+    raw = (folder / (version + ".json")).read_bytes()
+    if hashlib.sha256(raw).hexdigest()[:16] != version:
+        return None
+    stereo = (folder / (version + ".stereo.json")).read_bytes()
+    expected = STEREO_DIGESTS.get(version)
+    if expected and hashlib.sha256(stereo).hexdigest() != expected:
+        return None
+    data = json.loads(raw)
+    records = json.loads(stereo)
+    rows = data["rows"]
+    if not rows or data.get("procurement") != "individual-sku-v1":
+        return None
+    if not isinstance(records, dict) or len(records) != len(rows):
+        return None
+    for row in rows:
+        entry = records.get(row["id"])
+        if not isinstance(entry, dict) or not isinstance(entry.get("status"), str):
+            return None
+    return version
+
+
+def _publish_library(staged):
+    # Leave other releases and research data untouched. Back up corrupted files
+    # before publishing either payload, and switch the pointer last.
+    backup = DIR / ("recovery-" + uuid.uuid4().hex)
+    changes = []
+    for src, dest in staged:
+        old = None
+        if dest.is_symlink() or (dest.exists() and not dest.is_file()):
+            raise HTTPException(409, "목록 파일 경로를 확인하세요.")
+        if dest.exists():
+            if dest.read_bytes() == src.read_bytes():
+                continue
+            backup.mkdir(exist_ok=True)
+            old = backup / dest.name
+            shutil.copyfile(dest, old)
+        changes.append((src, dest, old))
+    published = []
+    try:
+        for src, dest, old in changes:
+            src.replace(dest)
+            published.append((dest, old))
+        if current_version() != LIBRARY_VERSION:
+            raise HTTPException(422, "화합물 목록과 입체구조 자료를 확인하세요.")
+    except Exception:
+        for dest, old in reversed(published):
+            if old:
+                old.replace(dest)
+            else:
+                dest.unlink(missing_ok=True)
+        raise
+    finally:
+        for cached in (snapshot, panel, compound_index, stereo_records, legacy):
+            cached.cache_clear()
 
 
 def install_library(payload):
@@ -101,22 +192,15 @@ def install_library(payload):
     try:
         with (DIR / ".build.lock").open("a") as handle:
             acquire(handle, wait=False)
-            if (DIR / "current").exists():
+            if current_version():
                 raise HTTPException(409, "이미 목록이 있습니다. 새로고침하세요.")
             with tempfile.TemporaryDirectory(dir=DIR) as tmp, zipfile.ZipFile(io.BytesIO(payload)) as z:
                 staged = []
                 for name in (LIBRARY_VERSION + ".json", LIBRARY_VERSION + ".stereo.json", "current"):
-                    dest = DIR / name
-                    content = z.read("libraries/" + name)
-                    if dest.exists():
-                        if dest.read_bytes() != content:
-                            raise HTTPException(409, "같은 버전의 파일 내용이 다릅니다. 기존 자료를 보존했습니다.")
-                        continue
                     path = Path(tmp) / name
-                    path.write_bytes(content)
-                    staged.append((path, dest))
-                for path, dest in staged:
-                    path.replace(dest)
+                    path.write_bytes(z.read("libraries/" + name))
+                    staged.append((path, DIR / name))
+                _publish_library(staged)
     except BlockingIOError:
         raise HTTPException(409, "목록 생성이 끝나면 다시 시도하세요.")
     except OSError:
@@ -242,11 +326,7 @@ def register(app, queue, slots, worker=runs.run):
 
     @router.get("/build-status")
     def build_status():
-        version = (
-            (DIR / "current").read_text().strip()
-            if (DIR / "current").is_file()
-            else None
-        )
+        version = current_version()
         for path, stage in [
             (SOURCE / ".collect.lock", "supplier"),
             (DIR / ".build.lock", "index"),
@@ -273,16 +353,18 @@ def register(app, queue, slots, worker=runs.run):
             stage = "preparing" if worker is not None and worker.poll() is None else "unavailable"
             failure = DIR.parent / "library-error.txt"
             detail = None
-            if stage == "unavailable" and worker is not None and failure.is_file():
+            if (DIR / "current").exists():
+                detail = "화합물 목록 또는 입체구조 파일이 손상되었거나 없습니다."
+            elif stage == "unavailable" and worker is not None and failure.is_file():
                 detail = failure.read_text(encoding="utf-8", errors="replace")[:100]
             return {"stage": stage, "version": None, "detail": detail}
         return {"stage": "ready", "version": version}
 
     @router.get("/catalog")
     def catalog():
-        if not (DIR / "current").exists():
-            raise HTTPException(503, "라이브러리 데이터 구축이 필요합니다.")
-        v = (DIR / "current").read_text().strip()
+        v = current_version()
+        if not v:
+            raise HTTPException(503, "라이브러리에서 연구팀 화합물 목록 ZIP을 열어 주세요.")
         data = require_skus(v)
         return {
             "version": v,
@@ -310,19 +392,26 @@ def register(app, queue, slots, worker=runs.run):
         offset: int = Query(0, ge=0),
         q: str = "",
         excluded: bool = False,
+        sort: Literal["default", "name", "supplier", "checked", "sa", "logS", "qed", "decision"] = "default",
+        direction: Literal["asc", "desc"] = "asc",
+        limit: int = Query(25, ge=1, le=100),
+        export: Literal["xlsx"] | None = None,
     ):
         pool, removed, stats = catalogue(version, category, profile)
-        rows = [dict(r, reasons=why) for r, why in removed] if excluded else pool[:size]
-        if q:
-            key = q.lower()
-            rows = [
-                r
-                for r in rows
-                if key in r["name"].lower()
-                or any(key in a["sku"].lower() or key in (a.get("name") or "").lower() for a in r["offers"])
-                or key in r["id"].lower()
-            ]
         panelrows = pool[:size]
+        key = q.strip().casefold()
+        rows = member_list(panelrows, removed, excluded, key, sort, direction)
+        conflicts = runs.quarantine()
+        if export:
+            content = member_workbook(
+                (preview_item(r, key, conflicts) for r in rows), version=version, category=category,
+                profile=profile, panel_size=len(panelrows), excluded=excluded,
+                query=q.strip(), sort=sort, direction=direction,
+            )
+            scope = "excluded" if excluded else "included"
+            name = f"PocketDock-{category}-{profile}-{scope}-{len(rows)}.xlsx"
+            return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            headers={"Content-Disposition": f'attachment; filename="{name}"'})
         return dict(
             **stats,
             panel=len(panelrows),
@@ -331,7 +420,7 @@ def register(app, queue, slots, worker=runs.run):
             panel_without_pharm=sum(r.get("pharm_group") is None for r in panelrows),
             has_pharm_groups=require_skus(version).get("filter_version", 1) >= 3,
             matches=len(rows),
-            items=[dict(preview_item(r, q.lower() if q else ""), stereo=annotation(version, r)) for r in rows[offset : offset + 25]],
+            items=[dict(preview_item(r, key, conflicts), stereo=annotation(version, r)) for r in rows[offset : offset + limit]],
             groups=sorted({r["group"] for r in panelrows}),
         )
 
@@ -466,33 +555,45 @@ def register(app, queue, slots, worker=runs.run):
                    FROM runs ORDER BY created DESC"""
             ):
                 row = dict(record)
-                p = json.loads(row.pop("request"))
-                if legacy(p["version"]) != archive:
+                try:
+                    if not runs.valid_job(row["id"]):
+                        continue
+                    runs.timestamp(row["created"])
+                    p = json.loads(row.pop("request"))
+                    if legacy(p["version"]) != archive:
+                        continue
+                    row.update(
+                        acc=p["accession"],
+                        version=p["version"],
+                        size=p["size"],
+                        stop=bool(row["stop"]),
+                    )
+                    if row["status"] in ("queued", "running"):
+                        row.update(runs.panel_progress(db, row, p))
+                        schedule_eta(row)
+                except (OSError, KeyError, ValueError, TypeError, AttributeError, OverflowError):
+                    # Other runs remain available even if a saved release is missing.
                     continue
-                row.update(
-                    acc=p["accession"],
-                    version=p["version"],
-                    size=p["size"],
-                    stop=bool(row["stop"]),
-                )
-                if row["status"] in ("queued", "running"):
-                    row.update(runs.panel_progress(db, row, p))
-                    schedule_eta(row)
                 result.append(row)
             return result
 
     @router.get("/runs/{job}/archive")
-    def archived(job: uuid.UUID):
+    def archived(job: uuid.UUID, context: bool = False):
         try:
-            req = json.loads(runs.getjob(job.hex)["request"])
+            run = runs.getjob(job.hex)
+            req = json.loads(run["request"])
         except KeyError as exc:
             raise HTTPException(404, "실행 기록이 없습니다.") from exc
         if snapshot(req["version"]).get("procurement") == "individual-sku-v1":
             raise HTTPException(404, "보관 기록이 아닙니다.")
         index = compound_index(req["version"])
-        return [dict(name=index[r["cid"]]["name"], **{k: r[k] for k in
-                     ("cid", "status", "energy", "stage", "detail")})
-                for r in runs.done_rows(job.hex)]
+        items = [dict(name=index[r["cid"]]["name"], **{k: r[k] for k in
+                      ("cid", "status", "energy", "stage", "detail")})
+                 for r in runs.done_rows(job.hex)]
+        if context:
+            return dict(acc=req.get("accession"), version=req["version"], created=run["created"],
+                        status=run["status"], items=items)
+        return items
 
     @router.get("/runs/{job}/archive.xlsx")
     def download_archive(job: uuid.UUID):
@@ -510,14 +611,23 @@ def register(app, queue, slots, worker=runs.run):
         ticket = queue.ticket("library", job.hex)
         result = runs.summary(job.hex)
         schedule_eta(result)
-        if result["status"] == "queued":
-            result["ticket"] = ticket
+        with lock:
+            if ticket != queue.ticket("library", job.hex):
+                raise HTTPException(409, "실행 상태가 바뀌었습니다. 다시 확인하세요.")
+            queue.describe_dispatch("library", job.hex, result)
+            if queue.active == ("library", job.hex) and result["status"] == "running":
+                result["active_ticket"] = ticket
         return result
 
     @router.post("/runs/{job}/pause")
-    def pause(job: uuid.UUID, ticket: uuid.UUID | None = None):
+    def pause(job: uuid.UUID, ticket: uuid.UUID | None = None, active_ticket: uuid.UUID | None = None):
         with lock:
             require(job)
+            if active_ticket is not None and (
+                ticket is not None or queue.active != ("library", job.hex)
+                or queue.ticket("library", job.hex) != active_ticket.hex
+            ):
+                raise HTTPException(409, "이전 실행에 대한 중단 요청입니다. 현재 작업은 그대로 유지됩니다.")
             if ticket is not None:
                 if not queue.cancel_waiting("library", job.hex, ticket.hex):
                     raise HTTPException(409, "작업 상태가 바뀌어 대기 취소를 적용하지 않았습니다.")
@@ -541,7 +651,10 @@ def register(app, queue, slots, worker=runs.run):
                 return {"id": job.hex}
             if prev["status"] not in ("paused", "failed", "cancelled"):
                 raise HTTPException(409, "재개할 작업이 없습니다.")
-            if json.loads(prev["request"]).get("cpu", 2) > queue.preferences.threads():
+            if queue.ticket("library", job.hex):
+                raise HTTPException(409, "직전 실행을 정리하고 있습니다. 잠시 후 다시 시도하세요.")
+            req = json.loads(prev["request"])
+            if req.get("cpu", 2) > queue.preferences.threads() and runs.cpu_frozen(prev, req):
                 raise HTTPException(409, "기존 계산의 CPU 수가 설정 한도보다 큽니다. 한도를 높이거나 새로 실행하세요.")
             with runs.database() as db:
                 db.execute(
@@ -551,7 +664,11 @@ def register(app, queue, slots, worker=runs.run):
             try:
                 dispatch(job.hex)
             except HTTPException:
-                runs.transition(job.hex, "paused", "대기열이 비면 재개하세요.")
+                with runs.database() as db:
+                    db.execute(
+                        "UPDATE runs SET status=?,stop=?,step=? WHERE id=?",
+                        (prev["status"], prev["stop"], prev["step"], job.hex),
+                    )
                 raise
         return {"id": job.hex}
 
@@ -608,6 +725,10 @@ def register(app, queue, slots, worker=runs.run):
     @router.get("/runs/{job}/view/{cid}")
     def view(job: uuid.UUID, cid: str, pocket: int | None = Query(default=None, gt=0)):
         require(job)
+        try:
+            views = runs.views_path(runs.RUNS / job.hex, cid)
+        except ValueError as exc:
+            raise HTTPException(422, "화합물 ID를 확인하세요.") from exc
         with runs.database() as db:
             r = db.execute(
                 "SELECT pose,metrics FROM outcomes WHERE job=? AND cid=? AND status='accepted'",
@@ -623,7 +744,7 @@ def register(app, queue, slots, worker=runs.run):
             if pocket is not None and (not site or pocket != site["pocket"]):
                 if not site or not any(c["id"] == pocket for c in site.get("candidates", [])):
                     raise HTTPException(404, "이 화합물에서 저장한 후보 포켓이 아닙니다.")
-                site = json.loads((directory / (cid + ".views.json")).read_text())[str(pocket)]
+                site = json.loads(views.read_text())[str(pocket)]
                 pose = site["pose"]
                 metrics = {}
             protein = runs.saved_protein(directory, site)

@@ -24,13 +24,21 @@ button,select { cursor:pointer }
 button { color:#07695c; font-size:14px; font-weight:650 }
 button:hover,tr:hover { background:#edf7f3 }
 :focus-visible { outline:2px solid #108a75 }
-#list { max-height:66vh; overflow:auto; border:1px solid #dae5e0; border-radius:10px }
+#list { container-type:inline-size; max-height:66vh; overflow:auto; border:1px solid #dae5e0; border-radius:10px }
 table { border-collapse:collapse; font-size:14px; width:100%; table-layout:fixed }
 th,td { padding:10px 8px; text-align:left; border-bottom:1px solid #e4ebe7; font-variant-numeric:tabular-nums }
 th { background:#eef4f0; position:sticky; top:0; font-size:13px }
-th:nth-child(2) { width:74px }
-th:last-child { width:69px }
-td button { background:transparent; padding:3px 0; border:0; text-align:left; overflow-wrap:anywhere }
+th:nth-child(2) { width:94px }
+th:last-child { width:86px }
+th:nth-child(2),td:nth-child(2),th:last-child,td:last-child { white-space:nowrap }
+th:last-child,td:last-child { text-align:center }
+td button { background:transparent; padding:3px 0; border:0; text-align:left; width:100%; white-space:normal; overflow-wrap:anywhere }
+@container (max-width:320px) {
+  th,td { padding-inline:4px }
+  th:nth-child(2) { width:80px }
+  th:last-child { width:68px }
+  td button,td:last-child { font-size:13px }
+}
 tbody tr { cursor:pointer }
 tr.selected { background:#d9efe7; box-shadow:inset 3px 0 #087568 }
 small,footer,#count,.caption { color:#506a64; font-size:13px }

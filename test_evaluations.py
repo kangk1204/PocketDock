@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -9,8 +10,10 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 import app
+import catalog
 import execution_service
 import library_runs as runs
+import projects
 from evaluation_queue import EvaluationQueue
 from execution_service import ExecutionService
 from execution_settings import Preferences
@@ -27,6 +30,51 @@ class QueueTests(unittest.TestCase):
         q = EvaluationQueue()
         self.addCleanup(q.shutdown, drain=False)
         return q
+
+    def test_mixed_queue_and_history_keep_kind_times_and_labels_after_reorder(self):
+        q = self.new()
+        q.open(self.path)
+        service = ExecutionService(q)
+        job = uuid4().hex  # Each kind has its own request ID namespace.
+        folder = self.root / "jobs" / job
+        folder.mkdir(parents=True)
+        req = dict(accession="P00533", pocket=23, exhaustiveness=4, padding=4)
+        ligand = dict(req, mode="manual", ligand="CCO", format="smiles")
+        panel = dict(req, version="example", category="drug", profile="standard", strategy="full")
+        (folder / "request.json").write_text(json.dumps(ligand))
+        (folder / "state.json").write_text(json.dumps(dict(status="queued", step="wait", submitted_at=20)))
+        with (
+            patch.multiple(app, queue=q, service=service, JOBS=folder.parent),
+            patch.object(execution_service, "JOBS", folder.parent),
+            patch.object(catalog, "DB", self.root / "catalog.sqlite"),
+            patch.multiple(projects, DATA=self.root, legacy=lambda version: False),
+            patch.multiple(runs, RUNS=self.root / "runs", members=lambda req: [{}]),
+        ):
+            db = sqlite3.connect(catalog.DB)
+            with db:
+                db.execute("CREATE TABLE proteins(acc TEXT, genes TEXT)")
+                db.execute("INSERT INTO proteins VALUES('P00533','EGFR ERBB')")
+            db.close()
+            runs.initialize()
+            with runs.database() as db:
+                db.execute("INSERT INTO runs(id,request,created,status,step) VALUES(?,?,10,'queued','wait')",
+                           (job, json.dumps(panel)))
+            for kind in ("library", "workbench"):
+                q.submit(kind, job, lambda: None, restore=True)
+            first, second = app.evaluations()["items"]
+            self.assertEqual([first["kind"], second["kind"]], ["library", "workbench"])
+            self.assertTrue(q.reorder([second["ticket"], first["ticket"]], q.revision))
+            queue = app.evaluations()["items"]
+            self.assertEqual([item["kind"] for item in queue], ["workbench", "library"])
+            self.assertEqual([item["date"] for item in queue], [20000, 10000])
+            history = projects.records(summary=True)["items"]
+            for active, saved in zip(queue, history, strict=True):
+                for field in ("kind", "id", "acc", "gene", "mode", "date", "pocket"):
+                    self.assertEqual(active[field], saved[field])
+                self.assertNotIn("memo", saved)
+            self.assertEqual(history[0]["ligand_label"], queue[0]["detail"])
+            self.assertEqual(history[1]["detail"], "Drug-like · 표준")
+            self.assertEqual(history[1]["detail"], queue[1]["detail"])
 
     def test_persist_order_and_settings_without_autostart(self):
         q = self.new()
@@ -106,6 +154,75 @@ class QueueTests(unittest.TestCase):
                 )
                 self.assertEqual(runs.comparable_times(db, req | {"cpu": 2}), [5])
                 self.assertEqual(runs.comparable_times(db, req | {"cpu": 4}), [])
+
+    def test_thread_creation_failure_does_not_persist_or_consume_a_slot(self):
+        q = self.new()
+        q.open(self.path)
+        q.tick = lambda: None
+        q.pause()
+        from evaluation_queue import Thread
+        start = Thread.start
+
+        def broken(thread):
+            if thread.name == "evaluation-dispatch":
+                raise RuntimeError("dispatcher unavailable")
+            start(thread)
+
+        with patch.object(Thread, "start", broken), self.assertRaises(RuntimeError):
+            q.submit("workbench", "bad", lambda: None)
+        self.assertFalse(q.snapshot())
+        self.assertFalse(q._thread)
+        with q.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM schedule").fetchone()[0], 0)
+        q.resume()
+        q.submit("workbench", "ok", lambda: None).result(timeout=2)
+
+    def test_legacy_timings_including_report_rendering_are_ignored(self):
+        import hashlib
+
+        req = {"accession": "P00533", "cpu": 2}
+        old = hashlib.sha256(json.dumps(req, sort_keys=True).encode()).hexdigest()
+        service = ExecutionService(self.new())
+        service.times[old] = [900.0]
+        self.assertIsNone(service.estimate_job(req, 0))
+        service.times[execution_service.timing_key(req)] = [10.0]
+        self.assertEqual(service.estimate_job(req, 0), 10.0)
+
+    def test_affinity_unsupported_uses_machine_cpu_count(self):
+        import execution_settings as settings
+        with patch("execution_settings.psutil.Process") as process, patch("execution_settings.os.cpu_count", return_value=6):
+            process.return_value.cpu_affinity.side_effect = NotImplementedError
+            self.assertEqual(settings.available(), 6)
+            self.assertEqual(Preferences().threads(), 3)
+
+    def test_locked_panel_does_not_lose_schedule_on_restart(self):
+        ids = [uuid4().hex for _ in range(4)]
+        with patch.multiple(execution_service, DATA=self.root, JOBS=self.root / "jobs"), patch.object(
+            runs, "RUNS", self.root / "panels"
+        ):
+            runs.initialize()
+            q = self.new()
+            q.open(self.path)
+            q.pause()
+            for i, job in enumerate(ids):
+                with runs.database() as db:
+                    db.execute("INSERT INTO runs(id,request,status,stop) VALUES(?, '{}', ?, ?)",
+                               (job, ["running", "queued", "paused", "running"][i], int(i == 3)))
+                q.submit("library", job, lambda: None)
+            q.shutdown(drain=False)
+            with (runs.RUNS / (ids[0] + ".lock")).open("a") as handle:
+                runs.acquire(handle)
+                with self.assertRaisesRegex(RuntimeError, "다른 창"):
+                    ExecutionService(self.new()).start(None, None)
+            reopened = self.new()
+            with q.db() as db:
+                self.assertEqual([r[0] for r in db.execute("SELECT job FROM schedule ORDER BY rowid")], ids)
+            def dispatch(job, restore):
+                reopened.submit("library", job, lambda: None, restore=restore)
+            ExecutionService(reopened).start(None, dispatch)
+            self.assertEqual([r[1] for r in reopened.snapshot()], ids[:3])
+            self.assertTrue(reopened.paused)
+            self.assertEqual(runs.getjob(ids[3])["status"], "paused")
 
     def test_orphan_recovery_preserves_terminal_and_cancelled_jobs(self):
         q = self.new()
@@ -261,6 +378,16 @@ class QueueTests(unittest.TestCase):
             self.assertIn("비교 중단", summary["실행 상태"])
             self.assertIn(summary["실행 상태"], archive.read(base + ".html").decode())
             self.assertEqual(summary["대표 Vina 점수 (kcal/mol)"], -5.68)
+        del info["vina"]
+        (folder / "result.json").write_text(json.dumps(info))
+        with patch.object(reports, "JOBS", self.root):
+            blob = reports.workbench_bundle(job, view)
+        with ZipFile(BytesIO(blob)) as archive:
+            book = load_workbook(BytesIO(archive.read(base + ".xlsx")))
+            summary = dict(list(book["실행 정보"].values)[1:])
+            for key in ("탐색 강도", "CPU 수", "난수 시드"):
+                self.assertEqual(summary[key], "미기록")
+            self.assertIn("미기록", archive.read(base + ".html").decode())
 
     def test_panel_cancellation_after_checkpoint_releases_exactly_one_slot(self):
         q = self.new()
@@ -316,6 +443,80 @@ class QueueTests(unittest.TestCase):
         rec.assert_called_once_with("O60885")
         self.assertEqual(src["pocket"], 123)
 
+    def test_report_waits_outside_compute_slot_and_holds_automatic_exit(self):
+        from unittest.mock import Mock
+        import analysis_reports as reports
+
+        q = self.new()
+        q.open(self.path)
+        q.configure(Preferences(auto_exit=True))
+        service = ExecutionService(q)
+        self.addCleanup(service.stop)
+        reports.register(Mock(), service, Mock())
+        started, release, exited = threading.Event(), threading.Event(), threading.Event()
+        jobs = [uuid4().hex for _ in range(2)]
+        reports_written = []
+        def write(kind, job, log, timeout):
+            self.assertEqual(timeout, 900)
+            started.set()
+            self.assertTrue(release.wait(5))
+            reports.destination("workbench", job).with_suffix(".tmp").write_bytes(b"zip")
+            reports_written.append(job)
+
+        with patch.multiple(execution_service, DATA=self.root, JOBS=self.root / "jobs"):
+            service.start(None, None)
+        q.before = None
+        q.on_idle = exited.set
+        q.pause()
+        with patch.object(reports, "REPORTS", self.root), patch.object(
+            execution_service, "read_job", return_value={"status": "complete"}
+        ), patch.object(service.report_tree, "run", side_effect=write):
+            tasks = [q.submit("workbench", job, lambda: None) for job in jobs]
+            q.resume()
+            try:
+                self.assertTrue(started.wait(2))
+                tasks[1].result(timeout=2)
+                self.assertFalse(q.snapshot())
+                self.assertFalse(exited.is_set())
+                self.assertFalse(reports_written)
+                self.assertEqual([reports.status("workbench", j) for j in jobs], ["writing"] * 2)
+                self.assertIsNone(service.report("workbench", jobs[0]))
+                with q.db() as db:
+                    self.assertEqual(db.execute("SELECT count(*) FROM timings").fetchone()[0], 2)
+            finally:
+                release.set()
+            self.assertTrue(exited.wait(3))
+            self.assertEqual(reports_written, jobs)
+            self.assertFalse(q.registrations)
+
+    def test_report_shutdown_cleans_pending_jobs_and_discards_partial_output(self):
+        from unittest.mock import Mock
+        import analysis_reports as reports
+
+        q = self.new()
+        service = ExecutionService(q)
+        reports.register(Mock(), service, Mock())
+        jobs = [uuid4().hex for _ in range(2)]
+        started, stopped = threading.Event(), threading.Event()
+        def render(kind, job, log, timeout):
+            reports.destination("library", job).with_suffix(".tmp").write_bytes(b"partial")
+            started.set()
+            stopped.wait(5)
+        def stop():
+            service.report_tree.stopped = True
+            stopped.set()
+
+        with patch.object(reports, "REPORTS", self.root), patch.object(
+            service.report_tree, "run", side_effect=render
+        ), patch.object(service.report_tree, "stop", side_effect=stop):
+            service.report("library", jobs[0])
+            self.assertTrue(started.wait(2))
+            service.report("library", jobs[1])
+            service.stop()
+            self.assertFalse(q.registrations)
+            self.assertFalse(list(self.root.glob("*.tmp")))
+            self.assertEqual([reports.status("library", job) for job in jobs], ["absent", "absent"])
+
     def test_report_failure_does_not_change_calculation_and_can_retry(self):
         from unittest.mock import Mock
 
@@ -328,6 +529,8 @@ class QueueTests(unittest.TestCase):
         with (
             patch.object(reports, "REPORTS", self.root),
             patch.object(reports.library_api, "require", return_value=record),
+            patch.object(service.report_tree, "run",
+                         side_effect=lambda kind, job, log, timeout: reports.render("library", job, None)),
             patch.object(
                 reports.library_report,
                 "export_results",
@@ -335,11 +538,12 @@ class QueueTests(unittest.TestCase):
             ),
         ):
             with self.assertLogs("analysis_reports", level="ERROR"):
-                service.report("library", job)
+                service.report("library", job).result(timeout=5)
             self.assertEqual(record["status"], "complete")
             self.assertEqual(reports.status("library", job), "failed")
             self.assertFalse(list(self.root.glob("*.tmp")))
-            service.report("library", job)
+            service.report("library", job).result(timeout=5)
+            service.stop()
             self.assertEqual(reports.status("library", job), "ready")
             self.assertEqual(reports.destination("library", job).read_bytes(), b"zip")
 

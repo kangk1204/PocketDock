@@ -105,7 +105,18 @@ if __name__ == "__main__":
     if os.name != "nt" and os.getpgrp() != os.getpid():
         raise SystemExit("Start via PocketDock")
     containment = supervise()
-    if kind == "library":
+    if kind in ("report-library", "report-workbench"):
+        import psutil
+
+        try:
+            psutil.Process().nice(psutil.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 10)
+        except (OSError, psutil.Error, NotImplementedError):
+            pass
+        import app
+        import analysis_reports
+
+        analysis_reports.render(kind.removeprefix("report-"), job, app.saved_view)
+    elif kind == "library":
         import library_runs
 
         library_runs.run(job)
