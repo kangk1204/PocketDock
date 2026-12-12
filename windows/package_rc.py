@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import runpy
 import shutil
 import subprocess
 import tempfile
@@ -9,7 +10,8 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DIST = ROOT / "dist" / "PocketDock-v0.3.0-rc.5"
+VERSION = runpy.run_path(str(ROOT / "runtime_paths.py"))["VERSION"]
+DIST = ROOT / "dist" / f"PocketDock-v{VERSION}"
 LICENSES = [
     "windows/Go-LICENSE.txt",
     "windows/uv-LICENSE.txt",
@@ -84,7 +86,7 @@ def build():
             )
         exe = DIST / "PocketDock-Setup.exe"
         subprocess.run(
-            ["go", "build", "-trimpath", "-ldflags=-s -w", "-o", exe, "setup.go"],
+            ["go", "build", "-trimpath", f"-ldflags=-s -w -X main.version={VERSION}", "-o", exe, "setup.go"],
             env=dict(os.environ, GOOS="windows", GOARCH="amd64", CGO_ENABLED="0"),
             cwd=folder,
             check=True,

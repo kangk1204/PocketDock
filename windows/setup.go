@@ -1,4 +1,4 @@
-// Cross-build alternative when Inno Setup is unavailable. Only installs for this user.
+// Install the release payload for the current user.
 package main
 
 import (
@@ -47,20 +47,24 @@ func extract(folder string) error {
 	return nil
 }
 
-func install() error {
+var version = "dev"
+
+func install(check bool) error {
 	base := os.Getenv("LOCALAPPDATA")
 	if !filepath.IsAbs(base) {
 		return fmt.Errorf("LOCALAPPDATA is missing")
 	}
 	base = filepath.Join(base, "Programs", "PocketDockRC")
-	target := filepath.Join(base, fmt.Sprintf("rc3-%.12x", sha256.Sum256(payload)))
+	target := filepath.Join(base, fmt.Sprintf("%s-%.12x", version, sha256.Sum256(payload)))
 	fmt.Println("PocketDock (Windows x64)")
 	fmt.Println("Install location:", target)
 	fmt.Println("Online setup requires at least 6 GB free space. Research files stay in LocalAppData/PocketDock/data.")
-	fmt.Print("Install and start PocketDock? [y/N] ")
-	input, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-	if strings.ToLower(strings.TrimSpace(input)) != "y" {
-		return nil
+	if !check {
+		fmt.Print("Install and start PocketDock? [y/N] ")
+		input, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		if strings.ToLower(strings.TrimSpace(input)) != "y" {
+			return nil
+		}
 	}
 	if err := os.MkdirAll(base, 0755); err != nil {
 		return err
@@ -78,13 +82,17 @@ func install() error {
 			return err
 		}
 	}
-	shortcut := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-		`$ErrorActionPreference='Stop'; $d=[Environment]::GetFolderPath('DesktopDirectory'); $s=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $d 'PocketDock RC.lnk')); $s.TargetPath=(Join-Path $env:PD_HOME 'PocketDock.cmd'); $s.WorkingDirectory=$env:PD_HOME; $s.Save()`)
-	shortcut.Env = append(os.Environ(), "PD_HOME="+target)
-	if err := shortcut.Run(); err != nil {
-		fmt.Println("Desktop shortcut unavailable. Run PocketDock.cmd in", target)
-	}
 	cmd := exec.Command("cmd.exe", "/d", "/c", "PocketDock.cmd")
+	if check {
+		cmd.Args = append(cmd.Args, "--check")
+	} else {
+		shortcut := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+			`$ErrorActionPreference='Stop'; $d=[Environment]::GetFolderPath('DesktopDirectory'); $s=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $d 'PocketDock RC.lnk')); $s.TargetPath=(Join-Path $env:PD_HOME 'PocketDock.cmd'); $s.WorkingDirectory=$env:PD_HOME; $s.Save()`)
+		shortcut.Env = append(os.Environ(), "PD_HOME="+target)
+		if err := shortcut.Run(); err != nil {
+			fmt.Println("Desktop shortcut unavailable. Run PocketDock.cmd in", target)
+		}
+	}
 	cmd.Dir = target
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -92,10 +100,13 @@ func install() error {
 	return cmd.Run()
 }
 func main() {
-	if err := install(); err != nil {
+	check := len(os.Args) == 2 && os.Args[1] == "--check"
+	if err := install(check); err != nil {
 		fmt.Println("Installation failed:", err)
-		fmt.Println("Press Enter to close.")
-		bufio.NewReader(os.Stdin).ReadString('\n')
+		if !check {
+			fmt.Println("Press Enter to close.")
+			bufio.NewReader(os.Stdin).ReadString('\n')
+		}
 		os.Exit(1)
 	}
 }

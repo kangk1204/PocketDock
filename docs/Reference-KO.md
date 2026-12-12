@@ -8,13 +8,11 @@
 
 ## Windows 연구용 배포 후보
 
-Windows 11 x64용 0.3.0-rc.5는 검증 중입니다. Windows에서의 설치 및 실행 시험이 남아 있습니다. [한국어 안내서](QuickStart-KO.pdf), [English guide](QuickStart-EN.pdf), [배포 안내](Release-Notes.md)를 확인하세요. 연구 데이터와 비공개 예시 보고서는 저장소에서 제외합니다.
+Windows 11 x64용 0.3.0-rc.6는 검증 중입니다. Windows에서의 설치 및 실행 시험이 남아 있습니다. [한국어 안내서](QuickStart-KO.pdf), [English guide](QuickStart-EN.pdf), [배포 안내](Release-Notes.md)를 확인하세요. 연구 데이터와 비공개 예시 보고서는 저장소에서 제외합니다.
 
 Windows에서는 온라인으로 Python과 고정된 패키지를 설치하고 Vina 실행 파일의 SHA-256을 검사합니다. 사용자 자료는 %LOCALAPPDATA%\PocketDock\data에 보관합니다. 이 폴더를 설치 파일과 별도로 백업하세요. 서버는 로컬 주소에서만 열립니다.
 
-Windows 빌드에는 Inno Setup 6과 PowerShell을 사용합니다. 저장소 루트에서 `./windows/build.ps1`을 실행하면 dist에 설치 파일이 생성됩니다. 설치 후 `PocketDock.cmd --check`로 자료를 받기 전에 Python 환경과 Vina를 확인할 수 있습니다. Inno 설치는 시작 메뉴와 바탕화면에 PocketDock을 추가합니다. 대체 빌드는 바탕화면에 PocketDock RC를 추가합니다.
-
-대체 빌드에는 Go와 Python 3.11이 필요합니다. build.ps1에 고정한 uv ZIP의 해시를 확인한 뒤 uv.exe를 windows 폴더에 놓고 저장소 루트에서 `python windows/package_rc.py`를 실행합니다. 대체 빌드는 Git에서 추적하는 앱 코드와 정적 파일, 고정 의존성 목록, 공지와 안내서만 포함하며 설치할 때 실제 연구 기록을 복사하지 않습니다.
+Windows 빌드에는 Python 3.11, Go 1.27.5, PowerShell이 필요합니다. 저장소 루트에서 `./windows/build.ps1`을 실행하면 uv의 해시를 확인하고 `windows/package_rc.py`로 배포 ZIP을 만듭니다. 압축을 풀고 `PocketDock-Setup.exe --check`를 실행하면 프로그램을 설치하고 Python과 Vina를 확인합니다. 이 모드에서는 바로가기를 만들거나 서버를 시작하지 않습니다.
 
 ## macOS 및 Linux 실행
 
