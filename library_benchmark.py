@@ -7,13 +7,53 @@ import uuid
 from concurrent.futures import ProcessPoolExecutor
 
 from library_catalog import CATEGORIES, DIR
-from library_runs import RUNS, database, run
+from library_runs import RUNS, database, done_rows, members, run
+from library_search import replay
 
 SITES = [("P00533", 586547), ("O60885", 472324), ("P15090", 2485376)]
 
 
+def replay_release(version):
+    with database() as db:
+        jobs = db.execute(
+            "SELECT id,request FROM runs WHERE status='complete'"
+        ).fetchall()
+    reports = []
+    for job, raw in jobs:
+        req = json.loads(raw)
+        if (
+            req["version"] != version
+            or req["strategy"] != "full"
+            or req.get("group") is not None
+        ):
+            continue
+        rows = done_rows(job)
+        if len(rows) != 500:
+            continue
+        report = replay(
+            members(req),
+            {r["cid"]: r["energy"] for r in rows},
+            {r["cid"]: r["seconds"] for r in rows},
+        )
+        reports.append(
+            {
+                "job": job,
+                "request": req,
+                "validation": report,
+                "cached": sum("캐시" in (r["stage"] or "") for r in rows),
+                "failed": sum(r["status"] == "failed" for r in rows),
+            }
+        )
+    return reports
+
+
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--replay-release",
+        metavar="VERSION",
+        help="저장된 전수 500종 결과로 회수율과 처리 시간 비교",
+    )
     parser.add_argument("--category", choices=CATEGORIES, default="drug")
     parser.add_argument(
         "--profile", choices=["loose", "standard", "strict"], default="standard"
@@ -24,6 +64,9 @@ def main():
     args = parser.parse_args()
     if not (RUNS / "runs.sqlite").exists():
         raise SystemExit("먼저 PocketDock을 시작하세요.")
+    if args.replay_release:
+        print(json.dumps(replay_release(args.replay_release), indent=2))
+        return
     jobs = []
     version = (DIR / "current").read_text().strip()
     for acc, pocket in SITES:

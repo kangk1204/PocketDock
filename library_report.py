@@ -1,0 +1,159 @@
+"""Self-contained library reports built from already saved coordinates."""
+
+import hashlib
+import json
+import re
+from datetime import UTC, datetime
+from io import BytesIO
+from zipfile import ZIP_DEFLATED, ZipFile
+
+import library_runs as runs
+from catalog import ROOT
+from library_catalog import CATEGORIES, PROFILES, structure_svg
+from library_excel import STATES, result_workbook
+from pose_rmsd import first_pose_sdf
+
+STATIC = ROOT / "static"
+VENDOR = STATIC / "vendor/molstar-5.13.1"
+
+
+def report_data(run, rows):
+    req = json.loads(run["request"])
+    directory = runs.RUNS / run["id"]
+    proteins = {}
+    sites = {}
+    items = []
+    with runs.database() as db:
+        poses = dict(
+            db.execute(
+                "SELECT cid,pose FROM outcomes WHERE job=? AND status='accepted'",
+                (run["id"],),
+            )
+        )
+    for row in rows:
+        metrics = json.loads(row["metrics"] or "{}") or {}
+        site = metrics.pop("representative", None)
+        views = []
+        item = {**row, "svg": structure_svg(row["input_smiles"]), "metrics": metrics, "views": views}
+        items.append(item)
+        if row["status"] != "accepted":
+            continue
+        cid = row["cid"]
+        candidates = site.get("candidates") if site else None
+        if not candidates:
+            candidates = [
+                {
+                    "id": site["pocket"] if site else req["pocket"],
+                    "sid": site["structure"] if site else row["fixed"].get("sid"),
+                    "method": (site or row["fixed"]).get("method"),
+                    "label": (site or row["fixed"]).get("label"),
+                    "energy": row["energy"],
+                }
+            ]
+        alternatives = {}
+        if len(candidates) > 1:
+            try:
+                alternatives = json.loads(
+                    (directory / (cid + ".views.json")).read_text()
+                )
+            except (OSError, ValueError):
+                pass  # Keep the representative accessible in incomplete archives.
+        for candidate in candidates:
+            pocket = candidate["id"]
+            winner = not site or pocket == site["pocket"]
+            view = {**candidate, "winner": winner}
+            views.append(view)
+            try:
+                source = site if winner else alternatives[str(pocket)]
+                key = source["protein_sha256"] if source else "structure"
+                if key not in proteins:
+                    proteins[key] = runs.saved_protein(directory, source)
+                site_id = f"{key}-{pocket}"
+                if site_id not in sites:
+                    geometry = (
+                        source
+                        or json.loads((directory / "site.json").read_text())["geometry"]
+                    )
+                    sites[site_id] = {
+                        "protein": key,
+                        "selection": geometry["selection"],
+                    }
+                view["site"] = site_id
+                view["sdf"] = first_pose_sdf(poses[cid] if winner else source["pose"])
+            except (OSError, KeyError, ValueError, TypeError, AttributeError):
+                view["error"] = "저장된 좌표 또는 원자 매핑을 확인할 수 없습니다."
+    return {
+        "rows": items,
+        "proteins": proteins,
+        "sites": sites,
+        "states": STATES,
+        "job": run["id"],
+        "context": run.get("context"),
+        "panel_hash": run.get("panel_hash"),
+        "request": req,
+        "category": CATEGORIES[req["category"]],
+        "profile": PROFILES[req["profile"]],
+        "status": run["status"],
+        "exported": run["exported"],
+    }
+
+
+def html_report(run, rows):
+    data = json.dumps(
+        report_data(run, rows),
+        ensure_ascii=False,
+        allow_nan=False,
+        separators=(",", ":"),
+    ).replace("<", r"\u003c")
+    template = (STATIC / "report.html").read_text()
+    scripts = [
+        VENDOR / "molstar.js",
+        STATIC / "compound-facts.js",
+        STATIC / "library-pose.js",
+        STATIC / "report.js",
+    ]
+    tags = []
+    for path in scripts:
+        source = re.sub(
+            r"</script", r"<\\/script", path.read_text(), flags=re.IGNORECASE
+        )
+        tags.append(f"<script>{source}\n</script>")
+    return (
+        template
+        + "\n<!-- "
+        + (VENDOR / "LICENSE").read_text()
+        + " -->\n"
+        + '<script id="data" type="application/json">'
+        + data
+        + "</script>\n"
+        + "\n".join(tags)
+        + "\n</body></html>"
+    ).encode()
+
+
+def export_results(run, extension):
+    run = dict(run, exported=datetime.now(UTC).isoformat(timespec="seconds"))
+    request = json.loads(run["request"])
+    if request.get("pocket") and not request.get("engine"):
+        try:
+            metadata = json.loads((runs.RUNS / run["id"] / "site.json").read_text())
+            request["engine"] = metadata.get("engine")
+            run["request"] = json.dumps(request)
+        except (OSError, ValueError):
+            pass
+    rows = runs.result_rows(run["id"])
+    panel = sorted((row["cid"], row["input_smiles"]) for row in rows)
+    run["panel_hash"] = hashlib.sha256(json.dumps(panel, separators=(",", ":")).encode()).hexdigest()
+    target = request["accession"]
+    base = f"pocketdock-{target}-{run['id']}"
+    if extension == "xlsx":
+        content = result_workbook(run, rows)
+    elif extension == "html":
+        content = html_report(run, rows)
+    else:
+        with BytesIO() as stream:
+            with ZipFile(stream, "w", compression=ZIP_DEFLATED) as archive:
+                archive.writestr(base + ".xlsx", result_workbook(run, rows))
+                archive.writestr(base + ".html", html_report(run, rows))
+            content = stream.getvalue()
+    return base + "." + extension, content

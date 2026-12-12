@@ -1,3 +1,4 @@
+import hashlib
 import json
 import subprocess
 import sys
@@ -15,12 +16,13 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from rdkit import Chem
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 import library_api
 import library_runs
 from catalog import DB, ROOT, connect
-from docking import JOBS, state, vina_percent
+from docking import JOBS, parse_sdf, parse_smiles, state, vina_percent
 from interactions import contact_report
 from pose_rmsd import first_pose_sdf, pose_dispersion
 from structures import matches, model, site_geometry
@@ -49,7 +51,7 @@ async def lifespan(app):
     queue.shutdown(wait=True)
 
 
-app = FastAPI(title="PocketDock", lifespan=lifespan)
+app = FastAPI(title="PocketDock", version="0.2.0", lifespan=lifespan)
 app.add_middleware(
     TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]"]
 )
@@ -205,6 +207,25 @@ def existing_request(folder, payload):
     return True
 
 
+class Preview(BaseModel):
+    format: Literal["smiles", "sdf"] = "smiles"
+    ligand: str = Field(min_length=1, max_length=150000)
+
+
+@app.post("/api/smiles-preview")
+def smiles_preview(req: Preview):
+    try:
+        mol = parse_sdf(req.ligand) if req.format == "sdf" else parse_smiles(req.ligand)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {
+        "svg": library_api.structure_svg(Chem.MolToSmiles(mol)),
+        "smiles": Chem.MolToSmiles(mol),
+        "atoms": mol.GetNumHeavyAtoms(),
+        "missing": sum(s.specified != Chem.StereoSpecified.Specified for s in Chem.FindPotentialStereo(mol)),
+    }
+
+
 @app.post("/api/jobs", status_code=202)
 def submit(req: Run):
     folder = JOBS / (req.request_id or uuid.uuid4()).hex
@@ -212,6 +233,7 @@ def submit(req: Run):
     with jobs_lock:
         if existing_request(folder, payload):
             return {"id": folder.name}
+    smiles_preview(Preview(ligand=req.ligand, format=req.format))
     if req.mode == "manual":
         if req.pocket is None:
             raise HTTPException(422, "수동 도킹에는 포켓이 필요합니다.")
@@ -308,6 +330,28 @@ def cancel(job: uuid.UUID):
     return {"requested": True}
 
 
+@app.get("/api/jobs/{job}/saved-view")
+def saved_view(job: uuid.UUID):
+    state_data = status(job)
+    if state_data["status"] != "complete":
+        raise HTTPException(409, "완료된 작업만 표시할 수 있습니다.")
+    req = json.loads(job_file(job, "request.json").read_text())
+    info = json.loads(job_file(job, "result.json").read_text())
+    site = info["pocket"]
+    protein = job_file(job, "structure.pdb").read_text()
+    pose = job_file(job, "poses.pdbqt").read_text()
+    if (info.get("pose_sha256") and info["pose_sha256"] != hashlib.sha256(pose.encode()).hexdigest()):
+        raise HTTPException(409, "저장한 포즈의 해시가 일치하지 않습니다.")
+    if (info["accession"] != req["accession"]
+            or site["id"] != (req.get("pocket") or state_data.get("winner", {}).get("id"))
+            or info["energies"] != state_data["energies"]
+            or info.get("structure_sha256") != hashlib.sha256(protein.encode()).hexdigest()):
+        raise HTTPException(409, "저장한 구조와 실행 조건이 일치하지 않습니다.")
+    return {"job": job.hex, "accession": req["accession"], "sid": site["sid"],
+            "pocket_id": site["id"], "structure": protein, "selection": info["geometry"]["selection"],
+            "pose_sdf": first_pose_sdf(pose)}
+
+
 @app.get("/api/jobs/{job}/candidates/{pocket}/view")
 def candidate_view(job: uuid.UUID, pocket: int):
     data = status(job)
@@ -319,6 +363,8 @@ def candidate_view(job: uuid.UUID, pocket: int):
     saved = JOBS / job.hex / "candidate_views" / f"{pocket}.json"
     if saved.is_file():
         view = json.loads(saved.read_text())
+        if view.get("pocket_id") != pocket:
+            raise HTTPException(409, "저장한 후보 포켓 번호가 일치하지 않습니다.")
         if view.get("pose"):
             view["pose_sdf"] = first_pose_sdf(view["pose"])
         return view

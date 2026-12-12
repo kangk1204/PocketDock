@@ -8,12 +8,13 @@ import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from functools import lru_cache
 from threading import local
 from urllib.parse import urlsplit
 
 import openpyxl
 import requests
-from rdkit import RDLogger
+from rdkit import Chem, RDLogger
 
 from catalog import DATA
 
@@ -154,6 +155,53 @@ def confirm(row):
         return None
 
 
+def water_value(value):
+    return None if value is None or value == "" else str(value)
+
+
+@lru_cache(maxsize=1)
+def source_records():
+    """Retain all sheet observations, including zeroes and conflicting structures."""
+    records = {}
+    for sheet in SHEETS:
+        book = openpyxl.load_workbook(SOURCE / sheet, read_only=True, data_only=True)
+        try:
+            rows = iter(book.worksheets[-1].values)
+            cols = next(rows)
+            for index, values in enumerate(rows, 2):
+                row = dict(zip(cols, values))
+                if row.get("Cat"):
+                    records.setdefault(str(row["Cat"]), []).append({
+                        "sheet": sheet, "row": index, "smiles": row.get("SMILES"),
+                        "water": water_value(row.get("Water (mM)Max Solubility")),
+                    })
+        finally:
+            book.close()
+    return records
+
+
+@lru_cache(maxsize=32768)
+def canonical_product(smiles):
+    if not isinstance(smiles, str) or len(smiles.split()) != 1:
+        return None
+    mol = Chem.MolFromSmiles(smiles)
+    return Chem.MolToSmiles(mol) if mol else None
+
+
+def audit_product(offer, records):
+    entries = records.get(offer["sku"], [])
+    identity = canonical_product(offer["smiles"])
+    conflict = not identity or not entries or any(
+        canonical_product(e["smiles"]) != identity for e in entries
+    )
+    waters = list(dict.fromkeys(e["water"] for e in entries if e["water"] is not None))
+    return {
+        "conflict": conflict,
+        "water": " / ".join(waters) or None,
+        "observations": entries,
+    }
+
+
 def collect(refresh=False, limit=8200):
     SOURCE.mkdir(parents=True, exist_ok=True)
     RDLogger.DisableLog("rdApp.*")
@@ -211,7 +259,7 @@ def collect(refresh=False, limit=8200):
             )
             rec["natural"] |= "L1400" in sheet
             rec["skin"] = rec["skin"] or skin
-            rec["water"] = str(r.get("Water (mM)Max Solubility") or "") or None
+            rec["water"] = water_value(r.get("Water (mM)Max Solubility"))
             rec["source_sheets"].append(sheet)
         book.close()
     candidates = sorted(

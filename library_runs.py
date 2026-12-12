@@ -17,12 +17,22 @@ from pathlib import Path
 from statistics import fmean
 from tempfile import TemporaryDirectory
 
+from rdkit import Chem
+
 from catalog import DATA, connect
 from docking import dock_site, prepare_ligand, prepare_receptor, vina_percent
 from interactions import contact_report
-from library_catalog import compound_index, panel, property_reference
+from library_catalog import (
+    DIR,
+    compound_index,
+    panel,
+    products,
+    property_reference,
+    snapshot,
+)
 from library_search import POLICY, hierarchy_plan, replay
-from pose_rmsd import pose_dispersion
+from library_stereo import annotation
+from pose_rmsd import first_pose_sdf, pose_dispersion
 from quality import Excluded, inspect_site, prepared_environment, select_poses
 from screening import candidates, screen
 from structures import site_geometry
@@ -124,12 +134,13 @@ def transition(job, status, step):
         )
 
 
-def done_rows(job):
+def done_rows(job, *, with_pose=False):
+    columns = "cid,status,energy,detail,stage,metrics,seconds" + (",pose" if with_pose else "")
     with database() as db:
         return [
             dict(r)
             for r in db.execute(
-                "SELECT cid,status,energy,detail,stage,metrics,seconds FROM outcomes WHERE job=? ORDER BY energy IS NULL,energy,cid",
+                f"SELECT {columns} FROM outcomes WHERE job=? ORDER BY energy IS NULL,energy,cid",
                 (job,),
             )
         ]
@@ -177,6 +188,8 @@ def prepare_fixed_run(job, req, folder):
             "geometry": geo,
             "size": size,
             "structure": row["sid"],
+            "protein_sha256": hashlib.sha256(pdb.encode()).hexdigest(),
+            "pocket": {k: row[k] for k in ("id", "sid", "method", "label", "kind")},
             "present": sorted(present),
             "engine": engine_signature(),
             "seed": 42,
@@ -190,6 +203,19 @@ def prepare_fixed_run(job, req, folder):
         }
     prepared = prepared_environment(folder, present)
     return context, (row, site, geo, pdb, size, present, prepared)
+
+
+def saved_protein(folder, site):
+    if site:
+        key = site["protein_sha256"]
+        path = folder / (key + ".pdb")
+    else:
+        key = json.loads((folder / "site.json").read_text()).get("protein_sha256")
+        path = folder / "structure.pdb"
+    data = path.read_bytes()
+    if key and hashlib.sha256(data).hexdigest() != key:
+        raise ValueError("저장된 수용체의 해시가 일치하지 않습니다.")
+    return data.decode()
 
 
 def store_protein(folder, protein):
@@ -233,6 +259,10 @@ def store_representative(folder, work, manifest, cid):
     }
 
 
+def cache_key(context, smiles):
+    return hashlib.sha256(json.dumps(["cache-v2", context, smiles]).encode()).hexdigest()
+
+
 def _run(job):
     try:
         with database() as db:
@@ -242,6 +272,8 @@ def _run(job):
             ).rowcount:
                 return
         req = json.loads(getjob(job)["request"])
+        if req.get("engine") and req["engine"] != engine_signature():
+            raise ValueError("접수 시점과 계산 환경이 달라졌습니다. 새 실행을 시작하세요.")
         items = members(req)
         budget = min(len(items), req["budget"])
         folder = RUNS / job
@@ -270,6 +302,7 @@ def _run(job):
                 job, req, folder
             )
         prior = {r["cid"]: r["energy"] for r in done_rows(job)}
+        conflicts = quarantine()
         adaptive = req["strategy"] == "hierarchy"
         policy = hierarchy_plan(items, budget) if adaptive else None
         sequence = iter(items if req["strategy"] == "full" else items[:budget])
@@ -303,12 +336,16 @@ def _run(job):
                 ts = time.monotonic()
                 saved = None
                 if not automatic:
+                    ligand_context = cache_key(context, r["smiles"])
                     with database() as db:
                         saved = db.execute(
                             "SELECT status,energy,detail,metrics,pose FROM cached WHERE context=? AND cid=?",
-                            (context, cid),
+                            (ligand_context, cid),
                         ).fetchone()
-                if saved:
+                isolated = any(o["sku"] in conflicts for o in r["offers"])
+                if isolated:
+                    status, val, detail, metrics, pose = "excluded", None, "공급 구조 격리", None, None
+                elif saved:
                     status, val, detail, metrics, pose = tuple(saved)
                     stage += " · 캐시"
                 else:
@@ -390,15 +427,15 @@ def _run(job):
                             time.monotonic() - ts,
                         ),
                     )
-                    if not automatic and not saved and status != "failed":
+                    if not automatic and not isolated and not saved and status != "failed":
                         db.execute(
                             "INSERT OR IGNORE INTO cached VALUES(?,?,?,?,?,?,?)",
-                            (context, cid, status, val, detail, metrics, pose),
+                            (ligand_context, cid, status, val, detail, metrics, pose),
                         )
                 prior[cid] = val
         transition(job, "running", "패널 결과 정리 중")
         validation = (
-            replay(items, prior)
+            replay(items, prior, {r["cid"]: r["seconds"] for r in done_rows(job)})
             if req["strategy"] == "full" and len(prior) == len(items)
             else None
         )
@@ -579,13 +616,57 @@ def summary(job):
     }
 
 
+@lru_cache(maxsize=6000)
+def pose_identity(pose):
+    if not pose:
+        return None, None
+    try:
+        mol = Chem.MolFromMolBlock(first_pose_sdf(pose))
+        if mol is not None:
+            return Chem.MolToInchiKey(mol), Chem.MolToSmiles(mol)
+    except (ValueError, RuntimeError):
+        pass
+    return None, None
+
+
+def fixed_metadata(job, req):
+    if not req.get("pocket"):
+        return {}
+    try:
+        meta = json.loads((RUNS / job / "site.json").read_text())
+    except (ValueError, OSError):
+        meta = {}
+    if meta.get("pocket", {}).get("id") == req["pocket"]:
+        return meta["pocket"]
+    fallback = {"id": req["pocket"], "sid": meta.get("structure")}
+    try:
+        row = site_row(req["accession"], req["pocket"])
+    except (ValueError, sqlite3.Error):
+        return fallback
+    if meta.get("structure") and row["sid"].lower() != meta["structure"].lower():
+        return fallback
+    return {k: row[k] for k in ("id", "sid", "method", "label", "kind")}
+
+
+def quarantine():
+    path = DIR / "current"
+    return snapshot(path.read_text().strip()).get("quarantine", {}) if path.exists() else {}
+
+
 def result_rows(job):
     req = json.loads(getjob(job)["request"])
     items = {r["id"]: r for r in members(req)}
     version = req["version"]
     reference = property_reference(version)
     supplement = compound_index(reference) if reference and reference != version else {}
-    results = done_rows(job)
+    results = done_rows(job, with_pose=True)
+    fixed = fixed_metadata(job, req)
+    conflicts = quarantine()
+    current_file = DIR / "current"
+    current = current_file.read_text().strip() if current_file.exists() else version
+    source_index = compound_index(current) if current != version else {}
+    ranks = Counter()
+    pockets = Counter()
     processed = {r["cid"] for r in results}
     for cid in items:
         if cid not in processed:
@@ -607,11 +688,53 @@ def result_rows(job):
         tox = dict(r["tox"])
         if "clinical_failure" in annotated["tox"]:
             tox["clinical_failure"] = annotated["tox"]["clinical_failure"]
+        offers = products(r, conflicts)
+        offer = offers[0]
+        water_version = version
+        source_row = source_index.get(result["cid"])
+        if source_row and source_row["smiles"] == r["smiles"] and not offer.get("observations"):
+            for product in source_row.get("offers", []):
+                if (product.get("sku") == offer.get("sku") and product.get("observations")
+                        and product["smiles"] == offer.get("smiles")):
+                    offer = {**offer, "water": product["water"], "observations": product["observations"]}
+                    water_version = current
+                    break
+        stereo = annotation(version, r)
+        key, smiles = pose_identity(result.pop("pose", None))
+        flags = []
+        isolated = any(o.get("sku") in conflicts for o in r["offers"])
+        if isolated:
+            flags.append("공급 구조 충돌 또는 원본 미확인 · 격리")
+        if stereo.get("unassigned") or r.get("unspecified"):
+            flags.append("입체정보 미지정")
+        if result.get("status") == "accepted":
+            if not key:
+                flags.append("포즈 구조 확인 불가")
+            elif key != r["id"]:
+                flags.append("포즈 식별자 차이")
+        if stereo.get("unassigned") is None:
+            flags.append("입체 검토 미완료")
+        tier = "review" if flags else "matched" if key else "unscored"
+        rank = None
+        if isolated:
+            tier = "quarantined"
+        elif result.get("status") == "accepted":
+            ranks[tier] += 1
+            rank = ranks[tier]
+        offers[0] = offer
+        metrics = json.loads(result.get("metrics") or "{}") or {}
+        pocket = fixed.get("id") or (metrics.get("representative") or {}).get("pocket")
+        if pocket and rank:
+            pockets[pocket] += 1
         result.update(
+            products=offers, pocket_rank=pockets[pocket] if pocket and rank else None,
+            stereo=stereo, tier=tier, tier_rank=rank, warnings=flags,
+            input_smiles=r["smiles"], pose_key=key, pose_smiles=smiles,
+            interference=r.get("interference"), fixed=fixed,
             name=r["name"],
             group=r["group"],
             scaffold=r["scaffold"],
-            offer=r["offers"][0],
+            offer=offer, water_version=water_version,
             sa=r["sa"],
             logS=r["logS"],
             tox=tox,
@@ -660,6 +783,11 @@ def csv_result(job):
             "pharmacophore_pattern_count",
             "vendor_water_mM_as_reported",
             "property_release",
+            "stereo_review",
+            "unassigned_stereo_count",
+            "chembl36_exact_key",
+            "input_smiles", "pose_inchikey", "pose_smiles", "structure_tier",
+            "tier_rank", "warnings", "PAINS", "water_observations", "water_release", "pocket_rank", "product_review",
         ]
     )
     fixed_pocket = json.loads(getjob(job)["request"]).get("pocket")
@@ -691,10 +819,10 @@ def csv_result(job):
                 offer["smiles"],
                 offer["evidence"],
                 r["detail"],
-                site.get("structure"),
+                site.get("structure") or r["fixed"].get("sid"),
                 site.get("pocket", fixed_pocket),
-                site.get("method"),
-                site.get("label"),
+                site.get("method") or r["fixed"].get("method"),
+                site.get("label") or r["fixed"].get("label"),
                 site.get("compared"),
                 r["qed"],
                 r["ro5"],
@@ -703,6 +831,12 @@ def csv_result(job):
                 r["pharm_bits"],
                 offer.get("water"),
                 r["property_version"],
+                r["stereo"]["status"],
+                r["stereo"].get("unassigned"),
+                r["stereo"].get("chembl"),
+                r["input_smiles"], r["pose_key"], r["pose_smiles"], r["tier"],
+                r["tier_rank"], " / ".join(r["warnings"]), json.dumps(r["interference"]),
+                json.dumps(offer.get("observations"), ensure_ascii=False), r["water_version"], r["pocket_rank"], offer["review"],
             ]
         )
     return "\ufeff" + out.getvalue()

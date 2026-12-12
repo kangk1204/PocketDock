@@ -2,10 +2,12 @@ import fcntl
 import json
 import time
 import uuid
+from collections import Counter
 from functools import lru_cache
 from threading import RLock
 from typing import Literal
 
+import requests
 from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
@@ -16,14 +18,17 @@ from library_catalog import (
     PROFILES,
     compound_index,
     panel,
+    preview_item,
+    products,
     snapshot,
     structure_svg,
 )
-from library_excel import result_workbook
+from library_report import export_results
 from library_sources import SOURCE, confirm
+from library_stereo import annotation
 from pose_rmsd import first_pose_sdf
 from quality import Excluded, catalog_check, inspect_site
-from screening import candidates, quick_order
+from screening import QUALITY_BATCH, QUICK_TRIES, candidates, quality_order, quick_order
 
 
 class Batch(BaseModel):
@@ -36,6 +41,7 @@ class Batch(BaseModel):
     strategy: Literal["full", "hierarchy", "diverse"]
     accession: str = Field(pattern=r"^[A-Z0-9]{6,10}$")
     pocket: int | None = Field(default=None, gt=0)
+    smart: bool = False
     exhaustiveness: int = Field(default=4, ge=1, le=32)
     padding: float = Field(default=4, ge=2, le=10)
     group: int | None = Field(default=None, ge=0)
@@ -87,23 +93,49 @@ def register(app, queue, slots):
     @router.get("/recommended/{accession}")
     @lru_cache(maxsize=128)
     def recommended(accession: str):
-        for i, row in enumerate(quick_order(candidates(accession))):
-            if i == 48:
-                break
+        eligible = []
+        excluded = Counter()
+        for row in candidates(accession):
             try:
                 catalog_check(row)
-                inspect_site(row, accession)
-            except Excluded:
+            except Excluded as exc:
+                excluded[str(exc)] += 1
                 continue
-            return {
-                "kind": row["kind"],
-                "sid": row["sid"],
-                "pocket": row["id"],
-                "label": row["label"],
-            }
-        raise HTTPException(
-            422, "검토한 후보에서 품질을 통과한 공통 포켓을 찾지 못했습니다."
-        )
+            eligible.append(row)
+
+        qualified = []
+        inspected = 0
+        unavailable = 0
+        for row in quick_order(eligible):
+            if inspected >= QUICK_TRIES or len(qualified) >= QUALITY_BATCH:
+                break
+            inspected += 1
+            try:
+                site = inspect_site(row, accession)
+            except Excluded as exc:
+                excluded[str(exc)] += 1
+                continue
+            except (ValueError, RuntimeError, OSError, requests.RequestException):
+                unavailable += 1
+                continue
+            qualified.append((row, site))
+        if not qualified:
+            if unavailable:
+                raise HTTPException(503, "일부 구조를 읽지 못했고 선택 가능한 포켓이 없습니다. 다시 시도해 주세요.")
+            raise HTTPException(422, "검토한 후보 중 품질 기준을 통과한 공통 포켓이 없습니다.")
+
+        row, site = min(qualified, key=quality_order)
+        metrics = site[0]
+        return {
+            "kind": row["kind"], "sid": row["sid"], "pocket": row["id"],
+            "method": row["method"], "label": row["label"], "score": row["score"],
+            "excluded": dict(excluded), "limit": QUICK_TRIES, "quality_limit": QUALITY_BATCH,
+            "inspected": inspected, "qualified": len(qualified), "unavailable": unavailable,
+            "resolution": metrics["resolution"], "rfree": metrics["rfree"],
+            "mean_plddt": metrics.get("mean_plddt"),
+            "reference_contacts": metrics.get("reference_contacts"),
+            "target_residues": metrics["target_residues"], "residues": metrics["residues"],
+        }
 
     @router.get("/build-status")
     def build_status():
@@ -146,6 +178,7 @@ def register(app, queue, slots):
             "categories": CATEGORIES,
             "profiles": PROFILES,
             "compounds": len(data["rows"]),
+            "quarantined": len(data.get("quarantine", {})),
             "filter_version": data.get("filter_version", 1),
             "source_sha256": data.get("sha256", {}),
             "sources": [
@@ -175,7 +208,7 @@ def register(app, queue, slots):
                 r
                 for r in rows
                 if key in r["name"].lower()
-                or any(key in a["sku"].lower() for a in r["offers"])
+                or any(key in a["sku"].lower() or key in (a.get("name") or "").lower() for a in r["offers"])
                 or key in r["id"].lower()
             ]
         panelrows = pool[:size]
@@ -187,7 +220,7 @@ def register(app, queue, slots):
             panel_without_pharm=sum(r.get("pharm_group") is None for r in panelrows),
             has_pharm_groups=require_skus(version).get("filter_version", 1) >= 3,
             matches=len(rows),
-            items=rows[offset : offset + 25],
+            items=[dict(preview_item(r, q.lower() if q else ""), stereo=annotation(version, r)) for r in rows[offset : offset + 25]],
             groups=sorted({r["group"] for r in panelrows}),
         )
 
@@ -207,10 +240,12 @@ def register(app, queue, slots):
     def stock(version: str, cid: str, sku: str):
         require_skus(version)
         row = compound_index(version).get(cid)
-        offers = row["offers"] if row else []
+        offers = products(row, runs.quarantine()) if row else []
         offer = next((o for o in offers if o["sku"] == sku), None)
         if not offer:
             raise HTTPException(404, "해당 구조에 연결된 제품이 없습니다.")
+        if offer["review"]:
+            raise HTTPException(409, "공급 구조를 먼저 확인하세요.")
         proof = confirm(offer)
         return {
             "confirmed": bool(proof),
@@ -242,20 +277,27 @@ def register(app, queue, slots):
 
     @router.post("/runs", status_code=202)
     def create(req: Batch):
-        p = req.model_dump(exclude={"request_id"})
+        p = req.model_dump(exclude={"request_id", "smart"})
+        if req.smart:
+            p["smart"] = True
         job = req.request_id.hex
-        payload = json.dumps(p, sort_keys=True)
         with lock:
             with runs.database() as db:
                 existing = db.execute(
                     "SELECT request FROM runs WHERE id=?", (job,)
                 ).fetchone()
             if existing:
-                if existing[0] != payload:
+                previous = json.loads(existing[0])
+                previous.pop("recommendation", None)
+                previous.pop("engine", None)
+                if previous != p:
                     raise HTTPException(409, "요청 번호가 다른 작업에 사용되었습니다.")
                 return {"id": job}
             catalogue(p["version"], p["category"], p["profile"])
             eligible = runs.members(p)
+            conflicts = runs.quarantine()
+            if any(o["sku"] in conflicts for r in eligible for o in r["offers"]):
+                raise HTTPException(422, "공급 구조 충돌이 있는 이전 패널입니다. 새 릴리스를 선택하세요.")
             if not eligible:
                 raise HTTPException(422, "필터를 통과한 구매 가능 화합물이 없습니다.")
             if (
@@ -266,6 +308,12 @@ def register(app, queue, slots):
                 raise HTTPException(
                     422, "이 조건의 중규모 계층 탐색은 3개 표적 검증이 필요합니다."
                 )
+            p["engine"] = runs.engine_signature()
+            if req.smart:
+                choice = recommended(req.accession)
+                if choice["pocket"] != req.pocket:
+                    raise HTTPException(409, "추천 포켓이 변경되었습니다. 다시 선정해 주세요.")
+                p["recommendation"] = choice
             if p["pocket"] is not None:
                 runs.fixed_site(p)
             elif not candidates(p["accession"]):
@@ -274,7 +322,7 @@ def register(app, queue, slots):
                 now = time.time()
                 db.execute(
                     "INSERT INTO runs(id,request,status,step,created,updated) VALUES(?,?,?,?,?,?)",
-                    (job, payload, "queued", "대기", now, now),
+                    (job, json.dumps(p, sort_keys=True), "queued", "대기", now, now),
                 )
             try:
                 dispatch(job)
@@ -284,19 +332,23 @@ def register(app, queue, slots):
                 raise
         return {"id": job}
 
+    @lru_cache(maxsize=128)
+    def legacy(version):
+        return snapshot(version).get("procurement") != "individual-sku-v1"
+
     @router.get("/runs")
-    def history():
+    def history(archive: bool = False):
         with runs.database() as db:
             db.execute("BEGIN")
             result = []
             for record in db.execute(
                 """SELECT id,status,step,stop,created,request,
                           (SELECT count(*) FROM outcomes WHERE job=runs.id) processed
-                   FROM runs ORDER BY created DESC LIMIT 100"""
+                   FROM runs ORDER BY created DESC"""
             ):
                 row = dict(record)
                 p = json.loads(row.pop("request"))
-                if snapshot(p["version"]).get("procurement") != "individual-sku-v1":
+                if legacy(p["version"]) != archive:
                     continue
                 row.update(
                     acc=p["accession"],
@@ -308,6 +360,19 @@ def register(app, queue, slots):
                     row.update(runs.panel_progress(db, row, p))
                 result.append(row)
             return result
+
+    @router.get("/runs/{job}/archive")
+    def archived(job: uuid.UUID):
+        try:
+            req = json.loads(runs.getjob(job.hex)["request"])
+        except KeyError as exc:
+            raise HTTPException(404, "실행 기록이 없습니다.") from exc
+        if snapshot(req["version"]).get("procurement") == "individual-sku-v1":
+            raise HTTPException(404, "보관 기록이 아닙니다.")
+        index = compound_index(req["version"])
+        return [dict(name=index[r["cid"]]["name"], **{k: r[k] for k in
+                     ("cid", "status", "energy", "stage", "detail")})
+                for r in runs.done_rows(job.hex)]
 
     @router.get("/runs/{job}")
     def load(job: uuid.UUID):
@@ -345,29 +410,20 @@ def register(app, queue, slots):
         return {"id": job.hex}
 
     @router.get("/runs/{job}/results")
-    def results(job: uuid.UUID, offset: int = Query(0, ge=0), scaffolds: bool = False):
+    def results(job: uuid.UUID, offset: int = Query(0, ge=0), scaffolds: bool = False, tier: Literal["matched", "review", "quarantined"] | None = None):
         require(job)
         rs = runs.result_rows(job.hex)
+        if tier:
+            rs = [r for r in rs if r["tier"] == tier and (tier == "quarantined" or r["tier_rank"] is not None)]
         if scaffolds:
             seen = set()
             leaders = []
             for r in rs:
-                if r["status"] == "accepted" and r["scaffold"] not in seen:
+                if r["tier_rank"] is not None and r["scaffold"] not in seen:
                     leaders.append(r)
                     seen.add(r["scaffold"])
             rs = leaders
         return {"count": len(rs), "items": rs[offset : offset + 40]}
-
-    @router.get("/runs/{job}/results.xlsx")
-    def export_excel(job: uuid.UUID):
-        run = require(job)
-        target = json.loads(run["request"])["accession"]
-        filename = f"pocketdock-{target}-{job.hex}.xlsx"
-        return Response(
-            result_workbook(run, runs.result_rows(job.hex)),
-            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-        )
 
     @router.get("/runs/{job}/results.csv")
     def export(job: uuid.UUID):
@@ -379,6 +435,19 @@ def register(app, queue, slots):
                 "Content-Disposition": 'attachment; filename="pocketdock-library.csv"'
             },
         )
+
+    @router.get("/runs/{job}/results.{extension}")
+    def download_results(job: uuid.UUID, extension: Literal["xlsx", "html", "zip"]):
+        filename, content = export_results(require(job), extension)
+        types = {
+            "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "html": "text/html",
+            "zip": "application/zip",
+        }
+        return Response(content, media_type=types[extension], headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        })
 
     @router.get("/runs/{job}/view/{cid}")
     def view(job: uuid.UUID, cid: str, pocket: int | None = Query(default=None, gt=0)):
@@ -403,12 +472,15 @@ def register(app, queue, slots):
             site, pose = saved, saved["pose"]
         else:
             pose = r["pose"]
-        protein = directory / (site["protein_sha256"] + ".pdb" if site else "structure.pdb")
+        try:
+            protein = runs.saved_protein(directory, site)
+        except (ValueError, OSError, KeyError) as exc:
+            raise HTTPException(409, "저장된 수용체를 확인할 수 없습니다.") from exc
         selection = site["selection"] if site else json.loads(
             (directory / "site.json").read_text()
         )["geometry"]["selection"]
         return {
-            "protein": protein.read_text(),
+            "protein": protein,
             "selection": selection,
             "pose": pose,
             "pose_sdf": first_pose_sdf(pose),

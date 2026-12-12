@@ -78,47 +78,63 @@ def result_workbook(run, rows):
         "파마코포어 특징 쌍 패턴 수",
         "공급사 수용해도 (mM·원문)",
         "추가 지표 출처 릴리스",
+        "입체정보 검토",
+        "미지정 입체 요소 수",
+        "ChEMBL 36 동일 InChIKey",
+        "도킹 입력 SMILES", "대표 포즈 InChIKey", "대표 포즈 SMILES",
+        "구조 검토 등급", "등급 내 순위", "확인 사항", "PAINS 간섭 경고", "수용해도 원본별 기록", "공급사 수용해도 출처 릴리스", "동일 포켓 순위", "제품 검토",
     ]
     append_row(results, headers)
-    comparisons = None
-    if req.get("pocket") is None:
-        comparisons = book.create_sheet("구조·포켓 비교")
-        columns = [
-            "화합물",
-            "화합물 ID",
-            "후보 순위",
-            "구조",
-            "포켓 ID",
-            "포켓 방법",
-            "포켓 이름",
-            "Vina 점수 (kcal/mol)",
-            "포즈 간 RMSD 중앙값 (Å)",
-        ]
-        append_row(comparisons, columns)
-        for i, width in enumerate([34, 36, 14, 16, 16, 20, 20, 24, 28], 1):
-            comparisons.column_dimensions[get_column_letter(i)].width = width
-        comparisons.freeze_panes = "C2"
+    comparisons = book.create_sheet("구조·포켓 비교")
+    columns = [
+        "화합물",
+        "화합물 ID",
+        "후보 순위",
+        "구조",
+        "포켓 ID",
+        "포켓 방법",
+        "포켓 이름",
+        "Vina 점수 (kcal/mol)",
+        "포즈 간 RMSD 중앙값 (Å)",
+    ]
+    append_row(comparisons, columns)
+    for i, width in enumerate([34, 36, 14, 16, 16, 20, 20, 24, 28], 1):
+        comparisons.column_dimensions[get_column_letter(i)].width = width
+    comparisons.freeze_panes = "C2"
+    products = book.create_sheet("공급사별 제품")
+    append_row(products, ["화합물 ID", "화합물", "제품명", "공급사", "SKU", "구조 확인", "URL", "공급 구조 SMILES", "재고 기준일", "근거 자료"])
+    excluded = book.create_sheet("제외 사유")
+    append_row(excluded, ["화합물 ID", "화합물", "상태", "선택 단계", "사유"])
     counts = Counter()
     for r in rows:
         counts[r["status"]] += 1
         metrics = json.loads(r["metrics"] or "{}")
         site = metrics.get("representative", {})
-        if comparisons is not None:
-            for rank, c in enumerate(site.get("candidates", []), 1):
-                append_row(
-                    comparisons,
-                    [
-                        r["name"],
-                        r["cid"],
-                        rank,
-                        c["sid"].upper(),
-                        c["id"],
-                        c["method"],
-                        c["label"],
-                        c["energy"],
-                        c.get("pose_rmsd_median_A"),
-                    ],
-                )
+        for rank, c in enumerate(site.get("candidates", []), 1):
+            append_row(
+                comparisons,
+                [
+                    r["name"],
+                    r["cid"],
+                    rank,
+                    c["sid"].upper(),
+                    c["id"],
+                    c["method"],
+                    c["label"],
+                    c["energy"],
+                    c.get("pose_rmsd_median_A"),
+                ],
+            )
+        if req.get("pocket") and r["status"] == "accepted":
+            fixed = r["fixed"]
+            append_row(comparisons, [r["name"], r["cid"], 1, fixed.get("sid"), req["pocket"],
+                       fixed.get("method"), fixed.get("label"), r["energy"], metrics.get("pose_rmsd_median_A")])
+        for product in r["products"]:
+            append_row(products, [r["cid"], r["name"], product.get("name"), product.get("vendor"),
+                       product.get("sku"), "구매 보류" if product["review"] else "입력 구조 일치",
+                       product["url"], product.get("smiles"), product.get("checked"), ", ".join(product.get("source_sheets", []))])
+        if r["status"] not in ("accepted", "unsearched") or r["tier"] == "quarantined":
+            append_row(excluded, [r["cid"], r["name"], STATES[r["status"]], r["stage"], r["detail"] or ", ".join(r["warnings"])])
         offer = r["offer"]
         tox = [
             {(0,): "음성", (1,): "양성", (0, 1): "상충"}.get(
@@ -136,10 +152,10 @@ def result_workbook(run, rows):
             results,
             [
                 r["name"],
-                site.get("structure"),
+                site.get("structure") or (r["fixed"].get("sid") or "").upper(),
                 site.get("pocket", req.get("pocket")),
-                site.get("method"),
-                site.get("label"),
+                site.get("method") or r["fixed"].get("method"),
+                site.get("label") or r["fixed"].get("label"),
                 site.get("compared"),
                 STATES[r["status"]],
                 r["energy"],
@@ -166,10 +182,19 @@ def result_workbook(run, rows):
                 r.get("pharm_bits"),
                 offer.get("water"),
                 r["property_version"],
+                r.get("stereo", {}).get("status"),
+                r.get("stereo", {}).get("unassigned"),
+                r.get("stereo", {}).get("chembl"),
+                r["input_smiles"], r["pose_key"], r["pose_smiles"],
+                "격리 · 순위 제외" if r["tier"] == "quarantined" else "검토 필요" if r["tier"] == "review" else "입력·포즈 일치" if r["pose_key"] else "입력 검토",
+                r["tier_rank"], " / ".join(r["warnings"]),
+                "미검토" if r["interference"] is None else " / ".join(r["interference"]) or "경고 없음",
+                " · ".join(f"{o['sheet']} 행 {o['row']} = {o['water'] if o['water'] is not None else '미기재'}"
+                           for o in offer.get("observations", [])) or "이전 릴리스 · 개별 원문 미보관",
+                r["water_version"], r["pocket_rank"], "구매 보류" if offer["review"] else "입력 구조 일치",
             ],
         )
-    if comparisons is not None:
-        comparisons.auto_filter.ref = comparisons.dimensions
+    comparisons.auto_filter.ref = comparisons.dimensions
     results.freeze_panes = "C2"
     results.auto_filter.ref = results.dimensions
     for i, header in enumerate(headers, 1):
@@ -191,13 +216,21 @@ def result_workbook(run, rows):
     info = book.create_sheet("실행 정보")
     append_row(info, ["항목", "값"])
     for key, value in [
+        ("계산 환경", json.dumps(req.get("engine"), ensure_ascii=False) if req.get("engine") else "미기록"),
+        ("패널 SHA-256", run.get("panel_hash") or "미기록"),
+        ("최대 화합물 수", "전체" if req["strategy"] == "full" else req.get("budget")),
+        ("구조 군집", req.get("group") if req.get("group") is not None else "전체"),
+        ("탐색 여백 (Å)", req.get("padding")),
+        ("입력 조건 SHA-256", run.get("context") or "미기록"),
         ("실행 ID", run["id"]),
+        ("내보낸 시각 (UTC)", run.get("exported")),
+        ("실행 상태", run.get("status")),
         ("표적 UniProt", req["accession"]),
         (
             "포켓 선택 방식",
             "여러 구조·포켓 자동 비교"
             if req.get("pocket") is None
-            else "단일 포켓 고정",
+            else "지능형 공통 포켓" if req.get("smart") else "단일 포켓 고정",
         ),
         ("공통 포켓 ID", req.get("pocket")),
         ("라이브러리", CATEGORIES[req["category"]]),
@@ -210,6 +243,11 @@ def result_workbook(run, rows):
         ("탐색 방식", req["strategy"]),
         ("Vina 탐색 강도", req["exhaustiveness"]),
         ("패널 화합물 수", len(rows)),
+        ("구조 검토 등급", "입력과 대표 포즈의 구조 식별자를 대조합니다. 실제 제품의 입체구조를 보증하지 않습니다."),
+        ("등급 내 순위", "격리 제품을 제외한 품질 통과 결과를 등급별로 나눈 뒤 Vina 점수 오름차순, 동점은 화합물 ID 순입니다."),
+        ("미지정 입체정보", "생성된 입체배치는 제품과 다를 수 있습니다. 구매 전 확인하세요."),
+        ("PAINS", "분석 간섭 가능성을 알리는 구조 경고입니다."),
+        ("공급사 수용해도", "0은 원문 표기입니다. 미기재 또는 N/A와 구별하며 실측 여부는 별도 확인하세요."),
         *((label, counts[state]) for state, label in STATES.items()),
         (
             "예측 수용해도",
@@ -235,8 +273,36 @@ def result_workbook(run, rows):
         ),
     ]:
         append_row(info, [key, value])
+    if choice := req.get("recommendation"):
+        for reason, count in choice.get("excluded", {}).items():
+            append_row(info, ["포켓 후보 제외", f"{reason} · {count}건"])
+        for label, key in [
+            ("검사 상한", "limit"), ("통과 후보 상한", "quality_limit"),
+            ("지능형 공통 포켓 · 구조", "sid"), ("포켓 방법", "method"),
+            ("포켓 이름", "label"), ("검사 후보", "inspected"), ("통과 후보", "qualified"),
+            ("구조 조회 실패", "unavailable"), ("해상도 (Å)", "resolution"),
+            ("R-free", "rfree"), ("평균 pLDDT", "mean_plddt"),
+            ("관찰 리간드 접촉 잔기 수", "reference_contacts"), ("예측 점수", "score"),
+            ("표적 잔기 수", "target_residues"), ("포켓 잔기 수", "residues"),
+        ]:
+            append_row(info, [label, choice.get(key)])
     info.column_dimensions["A"].width = 23
-    info.column_dimensions["B"].width = 46
+    info.column_dimensions["B"].width = 100
+    guide = book.create_sheet("지표 설명")
+    for pair in [
+        ("지표", "해석"),
+        ("동일 포켓 순위", "같은 포켓에서 통과한 대표 포즈의 점수 순서입니다. 격리 건은 제외합니다."),
+        ("Vina", "도킹 예측 점수입니다. 서로 다른 구조·포켓의 순위를 실험 효능으로 해석하지 마세요."),
+        ("구매 보류", "공급 구조와 입력 구조가 다르거나 확인되지 않았습니다."),
+        ("예측 물성", "logS는 예측 수용해도, QED는 약물 유사도, SA는 합성 난이도입니다."),
+        ("독성 미평가", "시험 결과가 없으면 안전성을 판단할 수 없습니다."),
+    ]:
+        append_row(guide, pair)
+    for sheet in (products, excluded, guide):
+        sheet.freeze_panes = "B2"
+        sheet.auto_filter.ref = sheet.dimensions
+        for column in sheet.columns:
+            sheet.column_dimensions[column[0].column_letter].width = 90 if sheet is guide and column[0].column == 2 else 32
     for sheet in book:
         for cell in sheet[1]:
             cell.font = Font(bold=True, color="FFFFFF")

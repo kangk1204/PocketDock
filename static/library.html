@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="/static/library.css" />
     <script defer src="/static/library-pose.js"></script>
     <script defer src="/static/library-help.js"></script>
+    <script defer src="/static/compound-facts.js"></script>
     <script defer src="/static/library.js"></script>
   </head>
   <body class="library-page">
@@ -38,6 +39,12 @@
           <button id="useRelease" class="textbtn" hidden>최신 패널 열기</button>
         </div>
       </div>
+      <nav class="panel-nav" aria-label="라이브러리 화면">
+        <button data-pane="libForm" aria-pressed="true">설정</button>
+        <button data-pane="members" aria-pressed="false">화합물 목록</button>
+        <button data-pane="analysis" aria-pressed="false">실행 기록과 분석</button>
+        <button data-pane="archive" aria-pressed="false">보관함</button>
+      </nav>
       <section id="batchNotice" class="run-banner" aria-label="선택한 패널 도킹" hidden>
         <div>
           <strong id="batchNoticeText" role="status"></strong>
@@ -111,6 +118,15 @@
           <section class="card libcard">
             <h2 data-help="결합 자세를 계산할 단백질과 그 안의 탐색 부위를 정합니다.">도킹 표적과 포켓</h2>
             <fieldset id="libDockSetup" class="lib-controls" aria-label="도킹 표적과 탐색 설정">
+              <div>
+                <label for="planMode" data-help="빠른 탐색은 최대 150종, 표준 탐색은 전체를 공통 포켓 하나에서 비교합니다.">실행 설정</label>
+                <select id="planMode">
+                  <option value="quick">빠른 탐색 · 다양성 표본 150종</option>
+                  <option value="standard">표준 탐색 · 공통 포켓 전수 도킹</option>
+                  <option value="compare" selected>정밀 비교 · 여러 포켓 전수 도킹</option>
+                  <option value="custom">직접 설정</option>
+                </select>
+              </div>
               <div class="fields site-fields">
                 <div>
                   <label for="preset" data-help="화합물의 결합 자세를 살펴볼 사람 단백질을 고릅니다.">표적 단백질</label
@@ -131,6 +147,7 @@
                   <label for="siteMode" data-help="화합물마다 여러 포켓을 비교하거나 패널 전체에 같은 포켓을 사용합니다.">포켓 선택 방식</label>
                   <select id="siteMode" aria-describedby="siteModeNote">
                     <option value="auto" selected>여러 구조·포켓 자동 비교</option>
+                    <option value="smart">지능형 · 공통 포켓 1개 (노트북)</option>
                     <option value="single">단일 포켓 고정</option>
                   </select>
                 </div>
@@ -146,6 +163,13 @@
                   placeholder="단백질명 / UniProt"
                 /><select id="targetHits" aria-label="표적 선택"></select>
               </div>
+              <div id="smartSite" hidden>
+                <div role="status">
+                  <strong id="smartTitle"></strong>
+                  <p id="smartEvidence" class="note"></p>
+                </div>
+                <button id="retrySmart" type="button" class="textbtn" hidden>다시 선정</button>
+              </div>
               <div id="singleSiteControls" hidden>
                 <label for="structures" data-help="단일 포켓 도킹에 사용할 단백질의 3차원 구조입니다.">수용체 구조</label>
                 <select id="structures" aria-label="구조 선택"></select
@@ -156,12 +180,15 @@
                 </button>
                 <p id="siteReason" role="status"></p>
               </div>
+              <details id="advanced">
+                <summary>고급 설정</summary>
+                <p class="note" id="budgetHelp">전수 도킹은 선택한 패널 전체를 처리합니다. 수를 제한하려면 다양성 표본 또는 계층 탐색을 선택하세요.</p>
               <div class="fields">
                 <div>
                   <label for="strategy" data-help="전체를 도킹하거나, 다양한 구조를 뽑거나, 대표 화합물의 점수에 따라 다음 후보를 고릅니다.">탐색 방식</label
                   ><select id="strategy">
                     <option value="full">전수 도킹</option>
-                    <option value="hierarchy">계층 탐색</option>
+                    <option value="hierarchy">계층 탐색 · 실험적</option>
                     <option value="diverse">다양성 표본</option>
                   </select>
                 </div>
@@ -181,7 +208,7 @@
                 <div>
                   <label for="budget" data-help="계층 탐색이나 다양성 표본에서 실제로 도킹할 화합물 수의 상한입니다.">최대 화합물 수</label
                   ><input
-                    id="budget"
+                    id="budget" aria-describedby="budgetHelp"
                     type="number"
                     min="1"
                     max="5000"
@@ -196,16 +223,19 @@
                   </select>
                 </div>
               </div>
+            </details>
             </fieldset>
-            <p class="note" id="estimate"></p>
-            <button id="libLaunch" class="primary" type="submit" aria-haspopup="dialog" aria-controls="batchDialog" disabled>
-              패널 도킹 실행
-            </button>
-            <button id="launchProgress" class="primary" type="button" aria-haspopup="dialog" aria-controls="batchDialog" hidden>도킹 진행 상황 보기</button>
+            <div class="dock-actions">
+              <p class="note" id="estimate"></p>
+              <button id="libLaunch" class="primary" type="submit" aria-haspopup="dialog" aria-controls="batchDialog" disabled>
+                패널 도킹 실행
+              </button>
+              <button id="launchProgress" class="primary" type="button" aria-haspopup="dialog" aria-controls="batchDialog" hidden>도킹 진행 상황 보기</button>
+            </div>
           </section>
         </div>
       </form>
-      <section class="card libcard" id="members">
+      <section class="card libcard" id="members" hidden>
         <div class="between">
           <h2 data-help="패널에 포함된 화합물과 필터에서 제외된 화합물을 살펴봅니다.">화합물 목록</h2>
           <select id="membership" aria-label="포함 또는 제외 목록">
@@ -214,7 +244,7 @@
           </select>
         </div>
         <label for="lookup" data-help="화합물명, 공급사 품번(SKU), 구조 식별자(InChIKey)의 일부를 입력해 찾습니다.">이름·SKU·InChIKey 검색</label
-        ><input type="search" id="lookup" />
+        ><input type="search" id="lookup" placeholder="화합물명, 제품명, SKU 또는 InChIKey" />
         <nav class="member-navigation" aria-label="화합물 목록 페이지">
           <span id="page" class="note" role="status"></span>
           <div class="page-actions">
@@ -252,7 +282,7 @@
           <div id="compoundBody"></div>
         </section>
       </section>
-      <section class="card libcard">
+      <section class="card libcard" id="analysis" hidden>
         <div class="between">
           <h2 data-help="저장된 패널 도킹의 진행 상태와 화합물별 결과를 확인합니다.">라이브러리 실행 기록</h2>
           <button id="refreshHistory" class="textbtn">새로고침</button>
@@ -318,10 +348,13 @@
               <h3>패널 도킹 결과</h3>
               <div class="result-files">
                 <button id="fullBatch" type="button" class="textbtn" hidden>남은 패널 전수 계산</button>
-                <a id="excelLink" hidden>엑셀 다운로드 (.xlsx)</a>
+                <a id="bundleLink">결과 묶음 (.zip)</a>
+                <a id="excelLink">엑셀 (.xlsx)</a>
+                <a id="reportLink">인터랙티브 보고서 (.html)</a>
                 <a id="csvLink">전체 결과 CSV</a>
               </div>
             </div>
+            <p class="note">ZIP에 엑셀과 3D 보고서가 함께 들어 있습니다. 압축을 풀고 HTML 파일을 브라우저에서 열면 오프라인에서도 포즈를 볼 수 있습니다.</p>
             <p id="representativeNote" class="note" hidden>점수와 RMSD는 각 화합물의 대표 포켓에서 얻은 값입니다. 같은 부위에서 화합물을 비교하려면 단일 포켓 고정을 선택하세요.</p>
             <p id="validation" class="note"></p>
             <div class="result-workspace">
@@ -329,6 +362,8 @@
                 <label for="resultScope" data-help="전체 결과를 보거나, 같은 골격에서 점수가 가장 낮은 통과 화합물만 봅니다.">결과 보기</label>
                 <select id="resultScope">
                   <option value="false">모든 화합물</option>
+                  <option value="matched">입력·포즈 일치 순위</option>
+                  <option value="review">구조 검토 필요 순위</option><option value="quarantined">격리 제품 · 순위 제외</option>
                   <option value="true">골격별 최저 점수 통과 포즈</option>
                 </select>
                 <div class="lib-scroll" id="resultScroll" tabindex="0" role="region" aria-label="화합물 결과 표">
@@ -365,8 +400,12 @@
                   <span>리간드 탄소</span><span>포켓 잔기</span><span>단백질</span>
                 </div>
                 <dl id="resultFacts" hidden>
+                  <div><dt>구조 검토 · 등급 내 순위</dt><dd id="resultAudit"></dd></div>
+                  <div><dt>입력과 대표 포즈</dt><dd id="resultIdentity"></dd></div>
+                  <div><dt data-help="표준화한 공급 구조의 InChIKey를 ChEMBL 36과 대조합니다. 키가 같아도 지정되지 않은 입체정보는 남습니다.">입체구조 검토</dt><dd id="resultStereo"></dd></div>
+                  <div><dt>포즈 해석</dt><dd>점수 1위는 계산상 가장 유리한 자세입니다. 실제 결합 자세와 다를 수 있습니다.</dd></div>
                   <div><dt data-help="용해도는 물에 녹는 양의 예측치입니다. QED는 1에 가까울수록 약물과 물성이 비슷하고, SA는 1에 가까울수록 합성이 쉬운 편입니다.">도킹 전 물성</dt><dd id="resultProperties"></dd></div>
-                  <div><dt data-help="Ames는 돌연변이원성, 피부 감작성은 알레르기 반응, ClinTox는 임상 독성 실패 기록을 봅니다. 미평가는 연결된 시험 자료가 없다는 뜻입니다.">독성 근거</dt><dd id="resultTox"></dd></div>
+                  <div><dt data-help="Ames는 돌연변이원성, 피부 감작성은 알레르기 반응, ClinTox는 임상 독성 실패 기록을 봅니다. 미평가는 연결된 시험 자료가 없다는 뜻입니다.">독성 근거</dt><dd id="resultTox"></dd><dd class="note">미평가·미수록은 해당 구조에 연결된 자료가 없다는 뜻입니다.</dd></div>
                   <div><dt data-help="이 화합물을 조사한 탐색 단계와 품질 검사 결과입니다.">상태 · 선택 경로</dt><dd id="resultReason"></dd></div>
                   <div><dt data-help="재고 기록이 있는 제품의 공급사와 주문 번호입니다.">공급사 · 품번</dt><dd id="resultOffer"></dd></div>
                   <div><dt data-help="비슷한 분자 구조 및 2D 파마코포어 특징을 가진 화합물 집단입니다.">구조 · 파마코포어 군집</dt><dd id="resultGroup"></dd></div>
@@ -378,6 +417,12 @@
             </div>
           </div>
         </div>
+      </section>
+      <section class="card libcard" id="archive" hidden>
+        <h2>이전 라이브러리 보관함</h2>
+        <p>개별 제품 재고 확인을 도입하기 전의 기록입니다. 처리한 화합물만 읽기 전용으로 표시합니다.</p>
+        <select id="oldRuns" aria-label="보관 기록"></select>
+        <div class="archive-table"><table><thead><tr><th>화합물</th><th>상태</th><th>Vina (kcal/mol)</th><th>선택 단계와 사유</th></tr></thead><tbody id="oldRows"></tbody></table></div>
       </section>
     </main>
     <dialog id="batchDialog" class="run-progress" aria-labelledby="progressTitle">

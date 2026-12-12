@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PocketDock · 패널 도킹 보고서</title>
+<style>
+* { box-sizing:border-box }
+body { margin:0; background:#f3f6f4; color:#193330; font:15px/1.55 system-ui,sans-serif; word-break:keep-all; overflow-wrap:anywhere }
+main { max-width:1440px; margin:auto; padding:clamp(12px,3vw,40px) }
+header { background:linear-gradient(115deg,#103835,#1c6156); color:white; padding:clamp(18px,3vw,36px); border-radius:18px }
+h1,h2,p,dl { margin:0 }
+h1 { font-size:clamp(23px,3vw,38px); letter-spacing:-.04em; margin:6px 0 }
+h2 { font-size:21px; line-height:1.4 }
+header p,header small { color:#d0e9e1 }
+#summary { display:flex; flex-wrap:wrap; gap:12px 26px; border-top:1px solid #ffffff40; margin-top:20px; padding-top:16px }
+#summary b { font-size:21px; margin-left:6px; font-variant-numeric:tabular-nums }
+.workspace { display:grid; grid-template-columns:minmax(0,5fr) minmax(0,7fr); gap:18px; margin:18px 0; align-items:start }
+section { min-width:0; padding:clamp(14px,1.8vw,24px); background:white; border:1px solid #d6e3dd; border-radius:15px }
+.bar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; margin-bottom:12px }
+input,select,button { font:inherit; color:inherit; border:1px solid #becec8; border-radius:8px; padding:9px; background:white; max-width:100% }
+input { flex:1 1 160px; min-width:0 }
+button,select { cursor:pointer }
+button { color:#07695c; font-size:14px; font-weight:650 }
+button:hover,tr:hover { background:#edf7f3 }
+:focus-visible { outline:2px solid #108a75 }
+#list { max-height:66vh; overflow:auto; border:1px solid #dae5e0; border-radius:10px }
+table { border-collapse:collapse; font-size:14px; width:100%; table-layout:fixed }
+th,td { padding:10px 8px; text-align:left; border-bottom:1px solid #e4ebe7; font-variant-numeric:tabular-nums }
+th { background:#eef4f0; position:sticky; top:0; font-size:13px }
+th:nth-child(2) { width:74px }
+th:last-child { width:69px }
+td button { background:transparent; padding:3px 0; border:0; text-align:left; overflow-wrap:anywhere }
+tbody tr { cursor:pointer }
+tr.selected { background:#d9efe7; box-shadow:inset 3px 0 #087568 }
+small,footer,#count,.caption { color:#506a64; font-size:13px }
+#sites { width:100%; margin:6px 0 10px }
+#stage { position:relative; width:100%; aspect-ratio:1.38; min-height:230px; overflow:hidden; border-radius:12px; background:#172e31; margin:10px 0 }
+#libraryViewer,#notice { position:absolute; inset:0 }
+#notice { display:grid; place-items:center; padding:16px; background:#172e31; color:white }
+[hidden] { display:none !important }
+dl { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr)); gap:14px; margin-top:16px; font-size:14px }
+dt { font-weight:700; color:#366559 }
+dd { overflow-wrap:anywhere; margin:3px 0; white-space:pre-line }
+.warning { color:#904615; display:block }
+footer { padding:8px }
+@media(max-width:850px) { .workspace { grid-template-columns:100% } #list { max-height:34vh } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <strong>PocketDock</strong>
+    <h1 id="title">패널 도킹 보고서</h1>
+    <p id="settings"></p>
+    <small id="stamp"></small>
+    <div id="summary"></div>
+  </header>
+  <div class="workspace">
+    <section>
+      <p id="mixedWarning" class="warning" hidden>서로 다른 포켓의 예측 점수가 섞여 있습니다. 같은 포켓 내 순위를 확인하세요. 실험 효능은 알 수 없습니다.</p>
+      <div class="bar"><h2>화합물 결과</h2><span id="count" role="status"></span></div>
+      <div class="bar">
+        <input type="search" id="search" aria-label="화합물 검색" placeholder="화합물명, 품번, InChIKey">
+        <select id="tier" aria-label="구조 검토 등급"><option value="">모든 등급</option><option value="matched">입력·포즈 일치 순위</option><option value="review">구조 검토 필요 순위</option><option value="quarantined">격리 제품 · 순위 제외</option></select>
+        <select id="sort" aria-label="정렬"><option value="asc">Vina 낮은 순</option><option value="desc">Vina 높은 순</option><option value="name">화합물 이름순</option></select>
+        <select id="filter" aria-label="처리 상태"><option value="">모든 상태</option></select>
+      </div>
+      <div id="list">
+        <table>
+          <thead><tr><th>화합물</th><th>Vina<br>kcal/mol</th><th>상태</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+    </section>
+    <section id="inspector">
+      <div class="bar"><h2 id="name"></h2><button id="refocusPose" hidden>리간드 중심으로</button></div>
+      <label id="siteLabel">구조 · 포켓<select id="sites"></select></label>
+      <div id="stage">
+        <div id="libraryViewer" aria-label="Mol* 도킹 포즈"></div>
+        <p id="notice" role="status"></p>
+      </div>
+      <p class="caption" id="legend">Mol* · 분홍색은 리간드 탄소, 황토색은 포켓 잔기입니다. 드래그로 회전하고 휠로 확대하세요.</p>
+      <img id="depiction" width="220" height="130" alt="도킹 입력 구조">
+      <dl id="facts"></dl>
+    </section>
+  </div>
+  <footer>
+    <p>Vina 점수는 선택한 구조와 포켓에서 얻은 예측값입니다. 서로 다른 포켓의 점수를 비교할 때는 결합 부위 차이를 고려하세요.</p>
+    <p>QED는 1에 가까울수록 경구 약물과 물성이 비슷하고 SA는 1에 가까울수록 합성이 쉬운 편입니다. 미평가·미수록은 연결된 자료가 없다는 뜻입니다.</p>
+    <p>등급 내 순위는 품질을 통과한 대표 포즈의 점수 순입니다. 구조 일치는 구매 제품의 입체구조를 보증하지 않습니다. PAINS는 분석 간섭 가능성을 나타냅니다.</p>
+    <p id="origin"></p>
+  </footer>
+</main>

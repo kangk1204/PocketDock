@@ -70,6 +70,7 @@ function req() {
     strategy: $("strategy").value,
     budget: +$("budget").value,
     accession: accession(),
+    smart: $("siteMode").value === "smart",
     pocket: $("siteMode").value === "auto" ? null : +$("pockets").value,
     exhaustiveness: +$("intensity").value,
     padding: 4,
@@ -86,25 +87,6 @@ function lock() {
   $("libHistory").disabled = locked;
   $("refreshHistory").disabled = locked;
   $("useRelease").disabled = locked;
-}
-function toxText(r) {
-  const assays = { 0: "음성", 1: "양성", "0,1": "상충", "1,0": "상충" };
-  const clinical = { 0: "실패 표시 없음", 1: "독성 실패 기록", "0,1": "기록 상충", "1,0": "기록 상충" };
-  return [
-    "Ames " + (assays[r.tox.ames] || "미평가"),
-    "피부 감작성 " + (assays[r.tox.skin_reaction] || "미평가"),
-    "ClinTox " + (clinical[r.tox.clinical_failure] || "미수록"),
-  ].join("\n");
-}
-const concentration = new Intl.NumberFormat("ko-KR", { maximumSignificantDigits: 2 });
-function propertyText(r) {
-  const micromolar = r.solubility_uM ?? 10 ** (r.logS + 6);
-  return [
-    "예측 수용해도 약 " + concentration.format(micromolar) + " µM (logS " + r.logS + ")",
-    "약물 유사도 QED " + (r.qed == null ? "미산출" : r.qed.toFixed(2) + " / 1"),
-    "경구 물성 위반 " + (r.ro5 == null ? "미수록" : r.ro5 + " / 4개"),
-    "합성 난이도 SA " + r.sa.toFixed(1) + " / 10",
-  ].join("\n");
 }
 function updateMemberNavigation(loading = false) {
   const { offset, items, matches } = memberPage;
@@ -152,7 +134,7 @@ function detail(index) {
         " · 회전결합 " +
         r.rot +
         " · " +
-        (r.unspecified ? "미지정 입체 중심 있음" : "미지정 사면체 중심 없음"),
+        stereoText(r),
     ),
     Object.assign(node("p", propertyText(r)), { className: "property-values" }),
     Object.assign(node("p", toxText(r)), { className: "property-values" }),
@@ -171,7 +153,8 @@ function detail(index) {
   for (const a of r.offers) {
     const p = node("p");
     p.append(
-      link(a.vendor + " · " + a.sku, a.url),
+      a.name ? a.name + " · " : "",
+      a.review ? a.vendor + " · " + a.sku + " · 구매 보류 (공급 구조 확인 필요)" : link(a.vendor + " · " + a.sku, a.url),
       " · " + a.checked + " 재고 근거 · ",
       a.evidence.startsWith("https://")
         ? link("공급사 재고 목록", a.evidence)
@@ -197,8 +180,13 @@ function detail(index) {
         check.disabled = false;
       }
     };
-    p.append(" ", check, " ", status);
-    if (a.water) p.append(" · 공급사 수용해도(mM) " + a.water);
+    if (!a.review) p.append(" ", check, " ", status);
+    if (a.water != null) p.append(" · 공급사 수용해도(mM 원문) " + a.water);
+    if (a.observations?.length) {
+      const sources = node("small", a.observations.map(o =>
+        o.sheet + " 행 " + o.row + " · " + (o.water ?? "미기재")).join(" / "));
+      p.append(node("br"), sources);
+    }
     if (a.smiles !== r.smiles)
       p.append(node("small", "공급 구조 SMILES · " + a.smiles));
     box.append(p);
@@ -242,6 +230,10 @@ async function estimate() {
     p = req();
   $("libLaunch").disabled = true;
   $("budget").disabled = p.strategy === "full";
+  $("budgetHelp").textContent = p.strategy === "full"
+    ? "전수 도킹은 전체를 처리합니다. 수를 제한하려면 다양성 표본 또는 계층 탐색을 선택하세요."
+    : p.strategy === "hierarchy" ? "실험적 기능입니다. 3개 표적 검증에서 상위 후보 회수율 기준을 충족하지 못했습니다."
+    : "구조 다양성을 고려해 최대 화합물 수만큼 선택합니다.";
   if (
     (p.pocket !== null && !p.pocket) ||
     !p.accession ||
@@ -250,7 +242,7 @@ async function estimate() {
     !p.budget ||
     p.budget > 5000
   ) {
-    $("estimate").textContent = "패널과 유효한 표적·포켓을 선택하세요.";
+    $("estimate").textContent = p.smart && !p.pocket ? "공통 포켓 선정 후 실행할 수 있습니다." : "패널과 유효한 표적·포켓을 선택하세요.";
     return;
   }
   try {
@@ -262,9 +254,10 @@ async function estimate() {
       ? "이 패널은 중규모 계층 탐색 검증 전입니다. 전수 또는 500종 이하를 선택하세요."
       : optionLabel("strategy", p.strategy) + " · " + d.total.toLocaleString() +
         "종 중 " + d.attempts.toLocaleString() + "종 도킹 · " +
+        (p.pocket ? "공통 포켓 1개 · 동일 입력 캐시 사용 가능 · " : "최대 3개 포켓 · 캐시 미사용 · ") +
         (d.range_minutes
           ? "동일 도킹 조건 실측 기준 약 " + d.range_minutes.join("–") + "분"
-          : "동일 조건의 시간 표본 수집 중");
+          : "동일 조건의 시간 표본 수집 중") + " (표본 " + d.samples + "건)";
     $("libLaunch").disabled = unavailable || !d.attempts;
   } catch (e) {
     if (rev === estimateRev) error(e);
@@ -335,8 +328,11 @@ async function preview(offset = 0, selectIndex = null) {
         $("compoundDetail").scrollIntoView({ block: "start" });
       };
       tr.insertCell().append(button);
-      const o = v.offers[0];
-      tr.insertCell().append(link(o.vendor + " · " + o.sku, o.url));
+      const o = v.offers[v.matched_offer];
+      const product = tr.insertCell();
+      if (o.name && o.name !== v.name) product.append(node("small", o.name), node("br"));
+      const label = o.vendor + " · " + o.sku;
+      product.append(o.review ? label + " · 구매 보류" : link(label, o.url));
       for (const x of [
         o.checked,
         v.sa,
@@ -386,6 +382,10 @@ async function lookupTarget(level) {
   const v = ++targetRev;
   ++estimateRev;
   $("libLaunch").disabled = true;
+  $("siteReason").textContent = "";
+  $("retrySmart").hidden = true;
+  setText("smartTitle", "표적 단백질을 선택하세요.");
+  setText("smartEvidence", "");
   const levels = ["targetHits", "structures", "pockets"];
   for (const key of levels.slice(level)) $(key).replaceChildren();
   try {
@@ -402,6 +402,22 @@ async function lookupTarget(level) {
     }
     const acc = accession();
     if (!acc || $("siteMode").value === "auto") return;
+    if ($("siteMode").value === "smart") {
+      setText("smartTitle", "구조 품질과 결합 부위를 비교하고 있습니다…");
+      try {
+        const chosen = await api("/recommended/" + encodeURIComponent(acc), undefined, 120000);
+        if (v !== targetRev) return;
+        $("pockets").replaceChildren(opt(chosen.pocket, smartSiteName(chosen)));
+        setText("smartTitle", smartSiteName(chosen));
+        setText("smartEvidence", smartEvidence(chosen));
+      } catch (e) {
+        if (v !== targetRev) return;
+        setText("smartTitle", "공통 포켓을 선정하지 못했습니다.");
+        setText("smartEvidence", e.message);
+        $("retrySmart").hidden = false;
+      }
+      return;
+    }
     if (level <= 1) {
       const data = await fetch("/api/structures/" + acc).then((r) => r.json());
       if (v !== targetRev) return;
@@ -601,13 +617,22 @@ function inspectResult(r, redraw = true) {
   if (r) {
     setText("resultProperties", propertyText(r));
     setText("resultTox", toxText(r));
+    setText("resultStereo", stereoText(r));
+    setText("resultAudit", auditText(r));
+    $("resultAudit").classList.toggle("needs-review", r.warnings.length > 0 || !!r.interference?.length);
+    setText("resultIdentity", identityText(r));
+    $("resultStereo").classList.toggle("needs-review", !!r.stereo?.unassigned);
     setText("resultReason", [labels[r.status], r.stage, r.detail].filter(Boolean).join(" · "));
     setText("resultGroup", "구조 군집 " + r.group + (r.pharm_bits == null ? "" :
       r.pharm_group == null ? " · 파마코포어 특징 쌍 없음" : " · 파마코포어 군집 " + r.pharm_group));
-    $("resultOffer").replaceChildren(link(r.offer.vendor + " · " + r.offer.sku, r.offer.url),
-      node("small", "재고 확인 " + r.offer.checked));
+    $("resultOffer").replaceChildren();
+    for (const o of r.products) {
+      const label = [o.name, o.vendor, o.sku].filter(Boolean).join(" · ");
+      $("resultOffer").append(o.review ? label + " · 구매 보류" : link(label, o.url),
+        node("small", "재고 확인 " + o.checked), node("br"));
+    }
     const poseMetrics = metrics ? [
-      site ? site.structure + " · " + site.method + " " + site.label + " · " + site.compared + "개 비교" : "공통 포켓 #" + lastRequest.pocket,
+      site ? site.structure + " · " + site.method + " " + site.label + " · " + site.compared + "개 비교" : [r.fixed?.sid?.toUpperCase(), r.fixed?.method, r.fixed?.label, "공통 포켓 #" + lastRequest.pocket].filter(Boolean).join(" · "),
       r.energy.toFixed(2) + " kcal/mol · 접촉 " + metrics.contacts + " / 충돌 " + metrics.clashes,
       metrics.pose_rmsd_median_A != null ? "RMSD " + metrics.pose_rmsd_median_A.toFixed(2) + " Å · " + metrics.pose_rmsd_n + "개 비교"
         : metrics.poses === 1 ? "단일 포즈" : "RMSD 미산출",
@@ -640,7 +665,8 @@ let resultRev = 0;
 async function results() {
   const id = job, o = roff, rev = ++resultRev;
   const scope = $("resultScope").value;
-  const v = await api("/runs/" + id + "/results?offset=" + o + "&scaffolds=" + scope, undefined, 20000);
+  const query = ["matched", "review", "quarantined"].includes(scope) ? "&tier=" + scope : "&scaffolds=" + scope;
+  const v = await api("/runs/" + id + "/results?offset=" + o + query, undefined, 20000);
   if (rev !== resultRev || id !== job || o !== roff || scope !== $("resultScope").value) return;
   const tbody = $("resultRows");
   const focused = tbody.contains(document.activeElement) ? document.activeElement.dataset.cid : null;
@@ -656,7 +682,10 @@ async function results() {
       if (matchMedia("(max-width: 820px)").matches) $("poseHeading").scrollIntoView({ block: "start" });
     };
     tr.onclick = event => { if (!b.contains(event.target)) b.click(); };
-    tr.insertCell().append(b);
+    const nameCell = tr.insertCell();
+    nameCell.append(b);
+    if (r.warnings.length > 0 || r.interference?.length)
+      nameCell.append(Object.assign(node("small", [r.warnings[0], r.interference?.length ? "PAINS" : ""].filter(Boolean).join(" · ")), { className: "needs-review" }));
     tr.insertCell().textContent = r.energy == null ? "—" : r.energy.toFixed(2);
     tr.insertCell().textContent = labels[r.status] || r.status;
     if (focused === r.cid) b.focus({ preventScroll: true });
@@ -763,11 +792,12 @@ setInterval(() => { if (elapsedSince) updateElapsed(); }, 1000);
 function renderContext(p) {
   const context = p ? [
     targetName(p.accession),
-    p.pocket == null ? "여러 구조·포켓 비교" : "공통 포켓 #" + p.pocket,
+    p.recommendation ? "지능형 · " + smartSiteName(p.recommendation) :
+      p.pocket == null ? "여러 구조·포켓 비교" : "공통 포켓 #" + p.pocket,
     optionLabel("category", p.category) + " / " + optionLabel("profile", p.profile),
     optionLabel("strategy", p.strategy),
   ].join(" · ") : "";
-  setText("batchContext", context);
+  setText("batchContext", context + (p?.version && version && p.version !== version ? " · 이전 릴리스 " + p.version + " · 재개하면 기존 패널이 유지됩니다." : ""));
   setText("runTitle", context || "패널 도킹");
 }
 function panelFinalizing(s) {
@@ -796,6 +826,7 @@ function renderRunControls() {
   }
   for (const id of ["resumeBatch", "bannerResume"]) {
     $(id).hidden = !["paused", "failed"].includes(s.status);
+    setText(id, version && s.request?.version && s.request.version !== version ? "이전 릴리스로 재개" : "도킹 재개");
     $(id).disabled = submitting;
   }
   if (!canPause || sending || s.stop) closePausePrompt("progressStatus");
@@ -804,6 +835,13 @@ function renderProgress(s) {
   displayedRun = s;
   const active = ["loading", "submitting", "queued", "running"].includes(s.status);
   const hasCounts = Number.isInteger(s.processed) && s.target > 0;
+  const history = $("libHistory");
+  if (hasCounts && history.value === job && history.selectedIndex > 0) {
+    const selected = history.options[history.selectedIndex];
+    const title = [s.request.accession, s.processed + "종 처리",
+      new Date(s.created * 1000).toLocaleString("ko-KR"), labels[s.status], s.step].join(" · ");
+    if (selected.text !== title) selected.text = title;
+  }
   const stopping = active && s.stop;
   const label = stopping ? pauseStatus(s) : (progressLabels[s.status] || s.status);
   const finalizing = panelFinalizing(s);
@@ -813,6 +851,7 @@ function renderProgress(s) {
   const banner = $("batchNotice");
   banner.toggleAttribute("data-pinned", active || (monitorFolded && banner.hasAttribute("data-pinned")));
   dialog.dataset.active = String(active);
+  $("inlineProgress").hidden = !active && hasCounts;
   renderContext(lastRequest);
   setText("progressStatus", label);
   setText("runState", step);
@@ -922,6 +961,7 @@ dialog.addEventListener("close", () => {
   if (dialog.dataset.active !== "true") $("batchNotice").removeAttribute("data-pinned");
   $("inlineProgress").append($("batchMonitor"));
   if (dialog.returnValue === "results") {
+    showPane("analysis");
     $("batchOutput").focus({ preventScroll: true });
     $("batchOutput").scrollIntoView({ block: "start" });
   } else $("openBatchProgress").focus();
@@ -976,7 +1016,9 @@ async function poll(openWhenActive = false) {
       " · 동일 구조의 QED·ClinTox·파마코포어 출처 " + s.property_reference;
   $("representativeNote").hidden = p.pocket != null;
   $("fullBatch").hidden = s.status !== "complete" || s.total === s.processed;
-  $("excelLink").hidden = s.status !== "complete";
+  $("bundleLink").href = "/api/library/runs/" + id + "/results.zip";
+  $("reportLink").href = "/api/library/runs/" + id + "/results.html";
+  setText("bundleLink", busy ? "현재 결과 묶음 (.zip)" : "결과 묶음 (.zip)");
   $("excelLink").href = "/api/library/runs/" + id + "/results.xlsx";
   $("csvLink").href = "/api/library/runs/" + id + "/results.csv";
   const d = s.validation;
@@ -998,6 +1040,18 @@ async function poll(openWhenActive = false) {
           ? "이 포켓 기준 통과"
           : "중규모 승인 기준 미충족")
     : "";
+  if (d?.summary) {
+    const stats = d.summary.recall;
+    $("validation").textContent += " · 5회 평균 " + (stats.mean * 100).toFixed(1) +
+      "% · 표준편차 " + (stats.sd * 100).toFixed(1) + "%p · 최저 " + Math.round(stats.worst * 100) + "%";
+  }
+  if (d) $("validation").textContent += d.valid == null ? " · 이전 검증 기준" :
+    " · 유효 점수 " + d.valid + "/" + d.panel + "종 (최소 " + d.min_valid + "종)";
+  if (d?.runs?.[0]?.full_seconds > 0) {
+    const seconds = d.runs.reduce((total, run) => total + run.hierarchy_seconds, 0) / d.runs.length;
+    $("validation").textContent += " · 화합물별 기록 시간 합계 기준 전수 " +
+      durationText(d.runs[0].full_seconds) + " / 계층 탐색 재현 평균 " + durationText(seconds);
+  }
   if (s.activity?.endpoint) {
     const a = s.activity;
     $("validation").textContent +=
@@ -1097,15 +1151,23 @@ $("prev").onclick = () => moveMemberPage(-1);
 $("next").onclick = () => moveMemberPage(1);
 $("prevCompound").onclick = () => moveCompound(-1);
 $("nextCompound").onclick = () => moveCompound(1);
-for (const k of ["strategy", "budget", "branch", "intensity", "pockets"])
+for (const k of ["strategy", "budget", "branch", "intensity"])
   $(k).onchange = estimate;
+$("pockets").onchange = () => {
+  ++targetRev;
+  setText("siteReason", "");
+  estimate();
+};
+$("retrySmart").onclick = () => lookupTarget(1);
 $("siteMode").onchange = () => {
-  const single = $("siteMode").value === "single";
-  $("singleSiteControls").hidden = !single;
-  $("siteModeNote").textContent = single
-    ? "모든 화합물을 같은 수용체와 포켓에서 도킹합니다."
-    : "화합물마다 품질을 통과한 후보를 최대 3개까지 비교해 대표 포즈를 선택합니다.";
-  $("siteReason").textContent = "";
+  const mode = $("siteMode").value;
+  $("singleSiteControls").hidden = mode !== "single";
+  $("smartSite").hidden = mode !== "smart";
+  setText("siteModeNote", {
+    auto: "화합물마다 품질을 통과한 후보를 최대 3개까지 비교해 대표 포즈를 선택합니다.",
+    single: "모든 화합물을 같은 수용체와 포켓에서 도킹합니다.",
+    smart: "최대 48개 후보를 검사하고 통과한 최대 6개를 비교합니다. 관찰된 결합 부위와 실험 구조를 우선해 패널 전체에 포켓 하나를 사용합니다.",
+  }[mode]);
   lookupTarget(1);
 };
 $("preset").onchange = () => {
@@ -1118,6 +1180,8 @@ const searchLibraryTarget = debounce(() => lookupTarget(0), 250);
 $("libProtein").oninput = () => {
   ++targetRev;
   ++estimateRev;
+  setText("smartTitle", "표적 검색 중…");
+  setText("smartEvidence", "");
   $("targetHits").replaceChildren();
   $("structures").replaceChildren();
   $("pockets").replaceChildren();
@@ -1136,16 +1200,13 @@ $("recommendSite").onclick = async () => {
     $("structures").value = chosen.kind + "/" + chosen.sid;
     await lookupTarget(2);
     if (
+      targetRev !== serial + 1 ||
       a !== accession() ||
       $("structures").value !== chosen.kind + "/" + chosen.sid
     )
       return;
     $("pockets").value = chosen.pocket;
-    $("siteReason").textContent =
-      chosen.sid +
-      " · " +
-      chosen.label +
-      " · 이 포켓을 패널 전체에 사용합니다.";
+    setText("siteReason", smartSiteName(chosen) + " · " + smartEvidence(chosen));
     await estimate();
   } catch (e) {
     if (serial === targetRev) $("siteReason").textContent = e.message;
@@ -1260,20 +1321,71 @@ async function loadCatalog() {
   version = c.version;
   buildStatus();
   $("catalogCount").textContent = "재고 근거가 있는 화합물 " + c.compounds.toLocaleString() + "종";
-  $("releaseVersion").textContent = version;
+  $("releaseVersion").textContent = version + (c.quarantined ? " · 공급 원본 검토 보류 " + c.quarantined + "건" : "");
   $("releaseInfo").hidden = false;
   for (const [k, v] of Object.entries(c.categories))
     $("category").add(opt(k, v));
   for (const [k, v] of Object.entries(c.profiles))
     $("profile").add(opt(k, v));
   $("profile").value = c.filter_version >= 3 ? "loose" : "standard";
-  if (lastRequest) renderContext(lastRequest);
+  if (lastRequest) { renderContext(lastRequest); renderRunControls(); }
   await preview();
 }
+const panes = [...document.querySelectorAll("[data-pane]")];
+async function loadArchive() {
+  const select = $("oldRuns");
+  if (select.options.length) return;
+  const records = await api("/runs?archive=true");
+  select.replaceChildren(opt("", "실행 선택 · " + records.length + "건"), ...records.map(r =>
+    opt(r.id, [r.acc, labels[r.status], r.processed + "종 처리", new Date(r.created * 1000).toLocaleString(), r.version].join(" · "))));
+}
+$("oldRuns").onchange = async event => {
+  const id = event.target.value;
+  const body = $("oldRows");
+  body.replaceChildren();
+  if (!id) return;
+  try {
+    const records = await api("/runs/" + id + "/archive");
+    if ($("oldRuns").value !== id) return;
+    for (const record of records) {
+      const row = body.insertRow();
+      for (const value of [record.name, labels[record.status], record.energy ?? "—", [record.stage, record.detail].filter(Boolean).join(" · ")])
+        row.insertCell().textContent = value;
+    }
+  } catch (e) { error(e); }
+};
+function showPane(id) {
+  for (const button of panes) {
+    const key = button.dataset.pane;
+    $(key).hidden = key !== id;
+    button.setAttribute("aria-pressed", String(key === id));
+  }
+  if (id === "archive") loadArchive().catch(error);
+  if (id === "analysis") window.dispatchEvent(new Event("resize"));
+}
+for (const button of panes) button.onclick = () => showPane(button.dataset.pane);
+$("planMode").onchange = () => {
+  const mode = $("planMode").value;
+  $("advanced").open = mode === "custom";
+  if (mode === "custom") return;
+  $("strategy").value = mode === "quick" ? "diverse" : "full";
+  $("budget").value = "150";
+  $("intensity").value = "4";
+  $("branch").value = "";
+  $("siteMode").value = mode === "compare" ? "auto" : "smart";
+  $("siteMode").onchange();
+};
+$("libDockSetup").addEventListener("change", event => {
+  if (["siteMode", "strategy", "budget", "intensity", "branch"].includes(event.target.id))
+    $("planMode").value = "custom";
+});
 const pending = recall("pd.library.pending");
 const linkedRun = new URLSearchParams(location.search).get("run")?.replaceAll("-", "");
 const initialRun = /^[a-f0-9]{32}$/i.test(linkedRun || "") ? linkedRun : recall("pd.library.job");
 if (pending) submit(JSON.parse(pending));
-else if (initialRun) selectRun(initialRun, initialRun === linkedRun);
+else if (initialRun) {
+  showPane("analysis");
+  selectRun(initialRun, initialRun === linkedRun);
+}
 loadCatalog().catch(error);
 loadHistory().catch(error);

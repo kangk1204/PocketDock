@@ -1,23 +1,23 @@
 """Run one isolated small-molecule docking job and preserve reproducible inputs."""
 
-from contextlib import closing
 import hashlib
 import json
-from os import fstat
-from pathlib import Path
 import re
 import subprocess
 import sys
 import time
-from zipfile import ZipFile, ZIP_DEFLATED
-import gemmi
+from contextlib import closing
+from os import fstat
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
 
+import gemmi
 import numpy as np
+from meeko import MoleculePreparation, PDBQTWriterLegacy
 from rdkit import Chem
 from rdkit.Chem import AllChem
-from meeko import MoleculePreparation, PDBQTWriterLegacy
 
-from catalog import ROOT, DATA, connect
+from catalog import DATA, ROOT, connect
 from interactions import contact_report
 from pose_rmsd import pose_dispersion
 from structures import site_geometry
@@ -62,26 +62,47 @@ def state(folder, status, step, **more):
     tmp.replace(path)
 
 
+def parse_smiles(text):
+    text = text.strip()
+    if not text or not text.isascii() or not text.isprintable() or re.search(r"\s", text):
+        raise ValueError("공백·줄바꿈·이름 없이 SMILES 한 개만 입력하세요.")
+    params = Chem.SmilesParserParams()
+    params.parseName = False
+    params.allowCXSMILES = False
+    mol = Chem.MolFromSmiles(text, params)
+    if (mol is None or not 2 <= mol.GetNumHeavyAtoms() <= 128
+            or len(Chem.GetMolFrags(mol)) != 1 or not any(a.GetAtomicNum() == 6 for a in mol.GetAtoms())):
+        raise ValueError("단일 유기 소분자의 SMILES를 확인하세요 (중원자 2–128개).")
+    return mol
+
+
+def parse_sdf(text):
+    """One complete MOL block, optional SD fields and one optional terminator."""
+    parts = re.split(r"(?m)^\$\$\$\$[ \t]*$", text.replace("\r\n", "\n").replace("\r", "\n"))
+    if len(parts) > 2 or (len(parts) == 2 and parts[1].strip()):
+        raise ValueError("SDF에는 한 개의 분자만 넣어 주세요.")
+    blocks = re.split(r"(?m)^M  END[ \t]*$", parts[0])
+    if len(blocks) != 2:
+        raise ValueError("분자 종료 표시를 확인하세요. 한 파일에 한 구조만 지원합니다.")
+    for field in re.split(r"\n[ \t]*\n+", blocks[1].strip()):
+        if field and not re.match(r"^>.*<[^>]+>", field):
+            raise ValueError("분자 뒤에 해석할 수 없는 데이터가 있습니다.")
+    mol = Chem.MolFromMolBlock(blocks[0] + "M  END\n", removeHs=False, strictParsing=True)
+    if (mol is None or not 2 <= mol.GetNumHeavyAtoms() <= 128
+            or len(Chem.GetMolFrags(mol)) != 1 or not any(a.GetAtomicNum() == 6 for a in mol.GetAtoms())
+            or not np.isfinite(mol.GetConformer().GetPositions()).all()):
+        raise ValueError("SDF 구조와 좌표를 확인하세요. 유기 소분자 한 개만 지원합니다.")
+    return mol
+
+
 def prepare_ligand(payload, folder):
     text = payload["ligand"].strip()
     if payload["format"] == "smiles":
-        mol = Chem.MolFromSmiles(text)
+        mol = parse_smiles(text)
         (folder / "input.smi").write_text(text + "\n")
     else:
         (folder / "input.sdf").write_text(payload["ligand"])
-        records = [part for part in payload["ligand"].split("$$$$") if part.strip()]
-        if len(records) != 1:
-            raise ValueError("SDF에는 한 개의 분자만 넣어 주세요.")
-        mol = Chem.MolFromMolBlock(records[0], removeHs=False)
-    if (
-        mol is None
-        or not 2 <= mol.GetNumHeavyAtoms() <= 128
-        or not any(a.GetAtomicNum() == 6 for a in mol.GetAtoms())
-        or len(Chem.GetMolFrags(mol)) != 1
-    ):
-        raise ValueError(
-            "단일 유기 소분자의 SMILES 또는 SDF를 입력해 주세요 (중원자 2–128개)."
-        )
+        mol = parse_sdf(payload["ligand"])
     mol = Chem.AddHs(mol, addCoords=True)
     if not mol.GetNumConformers() or not mol.GetConformer().Is3D():
         params = AllChem.ETKDGv3()
@@ -236,6 +257,7 @@ def finish(folder, manifest, **summary):
         manifest["interactions"] = contact_report(folder)
     except (OSError, ValueError) as exc:
         manifest["interaction_error"] = str(exc)
+    manifest["pose_sha256"] = hashlib.sha256((folder / "poses.pdbqt").read_bytes()).hexdigest()
     (folder / "result.json").write_text(
         json.dumps(manifest, indent=2, ensure_ascii=False)
     )

@@ -72,6 +72,8 @@
             spellcheck="false"
             placeholder="SMILES 문자열 입력"
           ></textarea>
+          <img id="inputPreview" hidden alt="입력 리간드 2D 구조" style="max-width:100%;height:auto" />
+          <small id="smilesCheck" role="status" style="overflow-wrap:anywhere"></small>
           <div id="upload" hidden>
             <label class="upload" for="sdf">SDF 파일 선택</label
             ><input id="sdf" type="file" accept=".sdf,.mol" /><span

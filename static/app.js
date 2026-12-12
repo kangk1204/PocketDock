@@ -297,6 +297,41 @@ async function api(path, options) {
   }
   return response.json();
 }
+let checkedLigand = "", previewTimer, previewRevision = 0;
+function checkLigand() {
+  const token = ++previewRevision;
+  clearTimeout(previewTimer);
+  checkedLigand = "";
+  $("inputPreview").hidden = true;
+  const format = ligandMode;
+  const value = format === "smiles" ? $("smiles").value.trim() : $("sdf").files[0];
+  $("fileName").textContent = format === "sdf" ? value?.name || "" : "";
+  const note = $("smilesCheck");
+  note.textContent = value ? "입력 구조 확인 중…" : "";
+  updateLaunch();
+  if (!value) return;
+  previewTimer = setTimeout(async () => {
+    try {
+      if (value.size > 150000) throw Error("SDF는 150 KB 이하로 올려 주세요.");
+      const ligand = format === "smiles" ? value : await value.text();
+      const response = await fetch("/api/smiles-preview", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({ligand, format}),
+      });
+      const data = await response.json();
+      if (token !== previewRevision) return;
+      if (!response.ok) throw Error(typeof data.detail === "string" ? data.detail : "리간드 입력을 확인하세요.");
+      checkedLigand = value;
+      $("inputPreview").src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(data.svg);
+      $("inputPreview").hidden = false;
+      note.textContent = "중원자 " + data.atoms + "개 · " + data.smiles +
+        (data.missing ? " · 입체정보 " + data.missing + "곳 미지정. 생성된 배치는 실제 제품과 다를 수 있습니다." : "");
+    } catch (error) {
+      if (token === previewRevision) note.textContent = error.message;
+    }
+    updateLaunch();
+  }, 250);
+}
 function updateLaunch() {
   const ligand =
     ligandMode === "smiles" ? $("smiles").value.trim() : $("sdf").files[0];
@@ -304,7 +339,7 @@ function updateLaunch() {
     busy ||
     submitting ||
     (automatic() ? !target || !scope : !geo) ||
-    !ligand ||
+    !ligand || checkedLigand !== ligand ||
     !$("exhaust").checkValidity() ||
     !$("padding").checkValidity();
 }
@@ -331,6 +366,7 @@ function clearDisplay() {
 }
 function resetResults() {
   if (busy || submitting) return;
+  $("manualView").hidden = automatic();
   trackingClock = false;
   if (progressPanel.open) progressPanel.close();
   resultVersion++;
@@ -572,15 +608,18 @@ function mode(value) {
   $("example").hidden = !smi;
   $("smilesMode").classList.toggle("on", smi);
   $("sdfMode").classList.toggle("on", !smi);
-  updateLaunch();
+  checkLigand();
 }
 $("smilesMode").onclick = () => mode("smiles");
 $("sdfMode").onclick = () => mode("sdf");
 $("example").onclick = () => {
   $("smiles").value = "Cn1c(=O)c2c(ncn2C)n(C)c1=O";
-  updateLaunch();
+  checkLigand();
 };
-["smiles", "sdf", "exhaust", "padding"].forEach((id) =>
+$("smiles").addEventListener("input", checkLigand);
+checkLigand();
+$("sdf").addEventListener("change", checkLigand);
+["exhaust", "padding"].forEach((id) =>
   $(id).addEventListener("input", updateLaunch),
 );
 function historyTab(active) {
@@ -610,6 +649,7 @@ function historyTab(active) {
       b.onclick = () => {
         historyTab(false);
         observe(r.id);
+        $("results").scrollIntoView({block:"start"});
       };
       $("historyList").append(b);
     }
@@ -741,12 +781,40 @@ async function showInteractions(body, id, stamp, saved) {
       );
   }
 }
+function drawSavedView(data) {
+  $("bestStage").hidden = false;
+  if (!bestViewer) bestViewer = createStructureViewer("bestViewer");
+  bestViewer.removeAllModels();
+  const receptor = bestViewer.addModel(data.structure, "pdb");
+  receptor.setStyle({}, { cartoon: { color: "#72c7b7" } });
+  const site = {
+    or: data.selection.map((r) =>
+      r.icode ? r : { chain: r.chain, resi: r.resi },
+    ),
+  };
+  bestViewer.addStyle(
+    { model: 0, ...site },
+    { stick: { color: "#ffb459", radius: 0.16 } },
+  );
+  let focus = { model: 0, ...site };
+  if (data.pose) {
+    const ligand = bestViewer.addModel(data.pose_sdf, "sdf");
+    ligand.setStyle({}, { stick: { color: "#ff69b0", radius: 0.3 } });
+    focus = { model: 1 };
+  }
+  bestViewer.resize();
+  bestViewer.zoomTo(focus);
+  bestViewer.zoom(0.55);
+  bestViewer.render();
+}
 async function showRepresentative(id, stamp, record, job) {
   const base = "/api/jobs/" + id + "/";
   const info = await api(base + "result.json");
   if (stamp !== resultVersion) return;
   const body = $("resultBody"),
     w = job.winner;
+  if (info.accession !== record.acc || info.pocket.id !== w.id || info.pocket.sid !== w.sid)
+    throw Error("저장한 대표 구조가 실행 기록과 일치하지 않습니다.");
   body.prepend(
     el(
       "h3",
@@ -831,30 +899,7 @@ async function showRepresentative(id, stamp, record, job) {
       if (!current()) return;
       if (data.pocket_id !== row.id)
         throw Error("선택한 후보와 좌표가 일치하지 않습니다.");
-      $("bestStage").hidden = false;
-      if (!bestViewer) bestViewer = createStructureViewer("bestViewer");
-      bestViewer.removeAllModels();
-      const receptor = bestViewer.addModel(data.structure, "pdb");
-      receptor.setStyle({}, { cartoon: { color: "#72c7b7" } });
-      const site = {
-        or: data.selection.map((r) =>
-          r.icode ? r : { chain: r.chain, resi: r.resi },
-        ),
-      };
-      bestViewer.addStyle(
-        { model: 0, ...site },
-        { stick: { color: "#ffb459", radius: 0.16 } },
-      );
-      let focus = { model: 0, ...site };
-      if (data.pose) {
-        const ligand = bestViewer.addModel(data.pose_sdf, "sdf");
-        ligand.setStyle({}, { stick: { color: "#ff69b0", radius: 0.3 } });
-        focus = { model: 1 };
-      }
-      bestViewer.resize();
-      bestViewer.zoomTo(focus);
-      bestViewer.zoom(0.55);
-      bestViewer.render();
+      drawSavedView(data);
       const description =
         data.source === "catalog"
           ? "포켓 위치 · 이전 실행의 리간드 좌표 미보관"
@@ -921,6 +966,14 @@ async function observe(id) {
   $("results").hidden = $("workspace").hidden;
   const body = $("resultBody");
   const record = records.find((r) => r.id === id);
+  body.replaceChildren(el("p", "저장된 실행 확인 중…"));
+  bestViewer?.removeAllModels();
+  if (poseModel && viewer) {
+    viewer.removeModel(poseModel);
+    viewer.render();
+    poseModel = null;
+  }
+  $("poseLegend").hidden = true;
   placeResults(record?.mode === "auto" || record?.mode === "all");
   $("bestStage").hidden = true;
   let received = false;
@@ -1048,23 +1101,17 @@ async function observe(id) {
       a.download = file;
       body.append(a);
     }
-    if (
-      viewer &&
-      selected?.id === record.pocket &&
-      target?.acc === record.acc
-    ) {
-      const resp = await fetch("/api/jobs/" + id + "/pose.sdf");
-      if (!resp.ok) return;
-      const pose = await resp.text();
-      if (stamp !== resultVersion) return;
-      if (poseModel) viewer.removeModel(poseModel);
-      poseModel = viewer.addModel(pose, "sdf");
-      poseModel.setStyle({}, { stick: { color: "#ff69b0", radius: 0.25 } });
-      $("poseLegend").hidden = false;
-      viewer.render();
-    }
+    const view = await api("/api/jobs/" + id + "/saved-view");
+    if (stamp !== resultVersion) return;
+    if (view.job !== id || view.accession !== record.acc || view.pocket_id !== record.pocket ||
+        view.sid.toUpperCase() !== record.sid.toUpperCase())
+      throw Error("실행 기록과 좌표 식별자가 일치하지 않습니다.");
+    $("manualView").hidden = true;
+    drawSavedView({...view, pose:true});
+    body.append(el("p", [view.accession, view.sid.toUpperCase(), "포켓 #" + view.pocket_id, "저장 포즈 1"].join(" · "), "note"));
   } catch (e) {
     if (stamp === resultVersion) {
+      $("bestStage").hidden = true;
       if (
         !received &&
         (!e.status || e.status >= 500 || [408, 429].includes(e.status))

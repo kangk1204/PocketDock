@@ -31,6 +31,7 @@ from rdkit.Chem.Scaffolds import MurckoScaffold
 from rdkit.Contrib.SA_Score import sascorer
 from rdkit.SimDivFilters.rdSimDivPickers import MaxMinPicker
 
+import library_sources
 from catalog import DATA
 from library_references import CHEMBL, COCONUT, annotate
 from library_sources import CLINTOX, download
@@ -311,6 +312,9 @@ def verified_offer(v):
 def build():
     RDLogger.DisableLog("rdApp.*")
     DIR.mkdir(exist_ok=True)
+    library_sources.source_records.cache_clear()
+    records = library_sources.source_records()
+    quarantine = {}
     clinical = evidence()
     docs = {}
     dropped = Counter()
@@ -321,6 +325,12 @@ def build():
                 dropped["개별 SKU 재고 근거 부족"] += 1
                 continue
             try:
+                check = library_sources.audit_product(v, records)
+                if check["conflict"]:
+                    quarantine[v["sku"]] = check["observations"]
+                    dropped["공급 구조 충돌 또는 원본 미확인"] += 1
+                    continue
+                v.update(check)
                 m = parent(v["smiles"])
             except ValueError as e:
                 dropped[str(e)] += 1
@@ -342,6 +352,7 @@ def build():
                         "smiles",
                         "source_sheets",
                         "water",
+                        "observations",
                     ]
                 }
             )
@@ -395,9 +406,7 @@ def build():
         "eu-glossary-2025.html",
         CHEMBL.rsplit("/", 1)[1],
         COCONUT.rsplit("/", 1)[1],
-        *sorted(
-            {s for r in rows for o in r["offers"] for s in o.get("source_sheets", [])}
-        ),
+        *library_sources.SHEETS,
     ]
     checksums = {}
     for name in materials:
@@ -405,6 +414,8 @@ def build():
             checksums[name] = hashlib.file_digest(stream, "sha256").hexdigest()
     data = {
         "panels": panels,
+        "source_audit": 1,
+        "quarantine": quarantine,
         "sha256": checksums,
         "rdkit": rdBase.rdkitVersion,
         "filter_version": FILTER_VERSION,
@@ -419,6 +430,9 @@ def build():
     tmp = DIR / (version + ".tmp")
     tmp.write_bytes(payload)
     tmp.replace(DIR / (version + ".json"))
+    from library_stereo import build as audit_stereo
+
+    audit_stereo(version)
     publish(version)
     print(version, len(rows), Counter(t for r in rows for t in r["tags"]), flush=True)
 
@@ -495,6 +509,36 @@ def panel(version, cat, profile):
             "reasons": reasons,
         },
     )
+
+
+@lru_cache(maxsize=8192)
+def product_parent(smiles):
+    try:
+        return Chem.MolToSmiles(parent(smiles)) if smiles else None
+    except (ValueError, RuntimeError):
+        return None
+
+
+def products(row, conflicts=()):
+    result = []
+    for offer in row["offers"]:
+        hold = offer.get("sku") in conflicts or product_parent(offer.get("smiles")) != row["smiles"]
+        result.append(dict(offer, review=hold, url="" if hold else offer.get("url", "")))
+    return result
+
+
+def preview_item(row, query):
+    offers = products(row)
+    def priority(o):
+        sku = o["sku"].lower()
+        if sku == query:
+            return 0
+        if query in sku:
+            return 1
+        return 2 if query in (o.get("name") or "").lower() else 3
+
+    index = min(range(len(offers)), key=lambda i: priority(offers[i])) if query else 0
+    return dict(row, offers=offers, matched_offer=index)
 
 
 def structure_svg(smiles):

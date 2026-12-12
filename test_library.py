@@ -1,6 +1,7 @@
 import fcntl
 import json
 import unittest
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -8,9 +9,19 @@ from unittest.mock import patch
 import library_runs
 from library_catalog import curated_order, profile_reasons, verified_offer
 from library_search import POLICY, hierarchy_plan, replay
+from library_stereo import audit
 
 
 class LibraryTests(unittest.TestCase):
+    def test_missing_stereo_is_flagged_even_with_matching_key(self):
+        rows = [{"id": "ABCDEFGHIJKLMN-X", "smiles": "CC(O)C(=O)O"}]
+        reference = StringIO("standard_inchi_key\tchembl_id\nABCDEFGHIJKLMN-X\tC1\nABCDEFGHIJKLMN-Y\tC2\n")
+        review = audit(rows, reference)[rows[0]["id"]]
+        self.assertEqual(review["unassigned"], 1)
+        self.assertEqual(review["related_keys"], 1)
+        self.assertEqual(review["chembl"], "C1")
+        self.assertEqual(review["status"], "입체정보 미지정")
+
     def test_panel_eta_uses_real_durations_and_the_actual_search_budget(self):
         req = {
             "accession": "P00533",
@@ -292,6 +303,31 @@ class LibraryTests(unittest.TestCase):
         self.assertIsNone(b["qed"])
         self.assertEqual(b["property_version"], "old")
 
+    def test_hierarchy_budget_boundaries(self):
+        for count in range(1, 25):
+            for groups in (1, 2, count):
+                rows = [dict(id=str(i), group=i % groups, leaf=i % 3, centrality=i,
+                             neighbors=[0, 1]) for i in range(count)]
+                for limit in range(30):
+                    plan = hierarchy_plan(rows, limit)
+                    seen = set()
+                    visited = set()
+                    value = None
+                    while True:
+                        try:
+                            item, phase = plan.send(value)
+                        except StopIteration:
+                            break
+                        self.assertNotIn(item["id"], seen)
+                        if phase == "신규 구조 군집 탐색":
+                            self.assertNotIn(item["group"], visited)
+                        if phase == "기존 군집 추가 표본":
+                            self.assertIn(item["group"], visited)
+                        seen.add(item["id"])
+                        visited.add(item["group"])
+                        value = None if len(seen) % 2 else -1
+                    self.assertEqual(len(seen), min(count, limit))
+
     def test_screening_budget_and_incomplete_validation(self):
         rows = [
             {
@@ -327,6 +363,12 @@ class LibraryTests(unittest.TestCase):
         few = {r["id"]: None for r in rows}
         few["0"] = -1
         self.assertFalse(replay(rows, few)["passed"])
+        timed = replay(rows, few, {key: 2.0 for key in few})
+        self.assertEqual(timed["summary"]["hierarchy_seconds"]["worst"], 300)
+        self.assertEqual(timed["summary"]["recall"]["worst"], min(r["recall"] for r in timed["runs"]))
+        for trial in timed["runs"]:
+            self.assertEqual(trial["full_seconds"], 1000)
+            self.assertEqual(trial["hierarchy_seconds"], 300)
 
     def test_medium_gate_requires_three_distinct_targets_and_matching_pocket(self):
         request = {

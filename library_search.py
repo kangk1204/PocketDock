@@ -3,8 +3,10 @@
 import math
 import random
 from collections import defaultdict
+from statistics import fmean, pstdev
 
-POLICY = "hierarchy-2"
+POLICY = "hierarchy-4"
+MIN_VALID_FRACTION = 0.8
 
 
 def hierarchy_plan(members, budget, seed=42):
@@ -24,7 +26,9 @@ def hierarchy_plan(members, budget, seed=42):
     reps = min(len(keys), max(1, min(limit - explore, round(limit * 0.35))))
     selected = set()
     scores = {}
+    visited = set()
     for g in keys[:reps]:
+        visited.add(g)
         item = groups[g][0]
         selected.add(item["id"])
         score = yield item, "대표 도킹"
@@ -58,10 +62,12 @@ def hierarchy_plan(members, budget, seed=42):
                     scores[g] = min(scores[g], score)
     ranked = sorted(scores, key=scores.get)
     branches = ranked[: max(1, math.ceil(len(ranked) * 0.3))]
+    neighbors = set()
     for g in branches[:3]:
         for neighbor in groups[g][0]["neighbors"][:2]:
             if neighbor in groups and neighbor not in branches:
                 branches.append(neighbor)
+                neighbors.add(neighbor)
     branches = branches or keys
     quota = max(2, math.ceil((limit - len(selected)) / max(1, min(4, len(branches)))))
     queues = {
@@ -74,21 +80,28 @@ def hierarchy_plan(members, budget, seed=42):
             if ring < len(queues[g]):
                 item = queues[g][ring]
                 selected.add(item["id"])
-                yield item, "분기 확장"
+                phase = "기존 군집 확장" if g in visited else "신규 구조 군집 탐색"
+                visited.add(g)
+                yield item, "파마코포어 이웃 확장" if g in neighbors else phase
         if len(selected) >= limit - explore:
             break
     unseen = [r for r in members if r["id"] not in selected]
     rng.shuffle(unseen)
     unseen.sort(key=lambda r: r["group"] in branches)
     for item in unseen[: limit - len(selected)]:
-        yield item, "미탐색 분기 표본"
+        phase = "기존 군집 추가 표본" if item["group"] in visited else "신규 구조 군집 탐색"
+        visited.add(item["group"])
+        yield item, phase
 
 
-def replay(members, results):
+def replay(members, results, seconds=None):
     """Evaluate on identical compounds, including attempted compounds with no passing pose."""
     n = len(members)
-    if set(results) != {r["id"] for r in members}:
+    if len(results) != n or set(results) != {r["id"] for r in members}:
         return None
+    if any(v is not None and not math.isfinite(v) for v in results.values()):
+        return None
+    valid = sum(v is not None for v in results.values())
     budget = max(1, math.floor(n * 0.3))
     hits = sorted(
         (k for k, v in results.items() if v is not None), key=lambda k: (results[k], k)
@@ -113,24 +126,43 @@ def replay(members, results):
         ids = [r["id"] for r in members]
         random.Random(seed).shuffle(ids)
         found = set(taken) & hit
+        timing = {}
+        if seconds and all(k in seconds and seconds[k] is not None for k in ids):
+            timing = {
+                "hierarchy_seconds": sum(seconds[k] for k in taken),
+                "random_seconds": sum(seconds[k] for k in ids[:budget]),
+                "diversity_seconds": sum(seconds[r["id"]] for r in members[:budget]),
+                "full_seconds": sum(seconds[k] for k in ids),
+            }
         scores.append(
             {
+                **timing,
                 "seed": seed,
                 "recall": len(found) / len(hit),
                 "scaffold_recall": len({byid[k]["scaffold"] for k in found})
                 / len(skeletons),
+                "random_scaffold_recall": len({byid[k]["scaffold"] for k in set(ids[:budget]) & hit}) / len(skeletons),
+                "diversity_scaffold_recall": len({r["scaffold"] for r in members[:budget] if r["id"] in hit}) / len(skeletons),
                 "random_recall": len(set(ids[:budget]) & hit) / len(hit),
                 "diversity_recall": len({r["id"] for r in members[:budget]} & hit)
                 / len(hit),
             }
         )
+    summary = {}
+    for key in scores[0].keys() - {"seed"}:
+        values = [row[key] for row in scores]
+        summary[key] = dict(mean=fmean(values), sd=pstdev(values), worst=max(values) if key.endswith("seconds") else min(values))
     return {
+        "summary": summary,
         "policy": POLICY,
         "panel": n,
+        "valid": valid,
+        "min_valid": math.ceil(n * MIN_VALID_FRACTION),
         "budget": budget,
         "top": len(hit),
         "runs": scores,
         "passed": n == 500
+        and valid >= math.ceil(n * MIN_VALID_FRACTION)
         and len(hit) == math.ceil(n * 0.05)
         and all(r["recall"] >= 0.8 for r in scores),
     }

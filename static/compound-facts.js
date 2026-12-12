@@ -1,0 +1,64 @@
+"use strict";
+function auditText(r) {
+  const grade = r.tier === "quarantined" ? "격리 · 순위 제외" : r.tier === "review" ? "검토 필요" : r.pose_key ? "입력·포즈 일치" : "입력 검토";
+  return [grade + (r.tier_rank ? " · 등급 내 " + r.tier_rank + "위" : ""),
+    ...(r.pocket_rank ? ["동일 포켓 " + r.pocket_rank + "위"] : []),
+    ...r.warnings, r.interference == null ? "PAINS 미검토" :
+      r.interference.length ? "PAINS 간섭 경고 · " + r.interference.join(", ") : "PAINS 경고 없음",
+  ].join("\n");
+}
+function identityText(r) {
+  return ["입력 · " + r.input_smiles, r.cid,
+    r.pose_key && "대표 포즈 · " + r.pose_smiles, r.pose_key,
+    "추가 물성 · " + r.property_version, "공급사 수용해도 · " + (r.offer.water ?? "미기재") + " (mM 원문) · " + r.water_version].filter(Boolean).join("\n");
+}
+function stereoText(r) {
+  const review = r.stereo;
+  if (!review) return r.unspecified ? "입체정보 미지정" : "교차 검토 전";
+  const parts = [review.status];
+  if (review.unassigned) parts.push(review.unassigned + "곳 미지정");
+  if (review.chembl) parts.push("ChEMBL 36 동일 키 " + review.chembl);
+  if (review.related_keys) parts.push("같은 연결 구조의 다른 키 " + review.related_keys + "건");
+  if (review.unassigned) parts.push("생성된 입체배치가 제품과 다를 수 있습니다. 구매 전 확인하세요.");
+  return parts.join(" · ");
+}
+function toxText(r) {
+  const assays = { 0: "음성", 1: "양성", "0,1": "상충", "1,0": "상충" };
+  const clinical = { 0: "실패 표시 없음", 1: "독성 실패 기록", "0,1": "기록 상충", "1,0": "기록 상충" };
+  return [
+    "Ames (TDC) " + (assays[r.tox.ames] || "미평가"),
+    "피부 감작성 (TDC) " + (assays[r.tox.skin_reaction] || "미평가"),
+    "ClinTox " + (clinical[r.tox.clinical_failure] || "미수록"),
+  ].join("\n");
+}
+const concentration = new Intl.NumberFormat("ko-KR", { maximumSignificantDigits: 2 });
+function propertyText(r) {
+  const micromolar = r.solubility_uM ?? 10 ** (r.logS + 6);
+  return [
+    "예측 수용해도 약 " + concentration.format(micromolar) + " µM (logS " + r.logS + ")",
+    "약물 유사도 QED " + (r.qed == null ? "미산출" : r.qed.toFixed(2) + " / 1"),
+    "경구 물성 위반 " + (r.ro5 == null ? "미수록" : r.ro5 + " / 4개"),
+    "합성 난이도 SA " + r.sa.toFixed(1) + " / 10",
+  ].join("\n");
+}
+
+function smartSiteName(site) {
+  return [site.kind, site.sid.toUpperCase(), site.method, site.label, "#" + site.pocket].join(" · ");
+}
+function smartEvidence(site) {
+  const facts = [
+    site.inspected + "개 검사, " + site.qualified + "개 통과",
+    site.reference_contacts ? "관찰 리간드 접촉 잔기 " + site.reference_contacts + "개"
+      : "예측 포켓 점수 " + site.score.toFixed(3),
+    "표적 잔기 " + site.target_residues + "/" + site.residues,
+  ];
+  if (site.limit) facts.push("최대 " + site.limit + "개 검사 · " + site.quality_limit + "개 통과 시 종료");
+  for (const [reason, count] of Object.entries(site.excluded || {})) facts.push(reason + " " + count + "건 제외");
+  if (site.resolution) facts.push("해상도 " + site.resolution + " Å");
+  if (site.rfree) facts.push("R-free " + site.rfree.toFixed(3));
+  if (site.mean_plddt) facts.push("평균 pLDDT " + site.mean_plddt);
+  if (site.unavailable) facts.push("구조 조회 실패 " + site.unavailable + "개");
+  facts.push(site.reference_contacts ? "관찰된 접촉 부위" : "예측 부위 · 실험 결합 미확인");
+  facts.push("검사한 후보 안에서 선정했습니다. 의도한 작용 부위인지 확인하세요.");
+  return facts.join(" · ");
+}
