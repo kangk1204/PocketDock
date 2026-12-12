@@ -125,9 +125,12 @@ def main():
             )
         else:
             worker = None
+        from app import app
+
+        app.state.library_worker = worker
         threading.Thread(target=open_when_ready, daemon=True).start()
         try:
-            uvicorn.run("app:app", host="127.0.0.1", port=8078)
+            uvicorn.run(app, host="127.0.0.1", port=8078)
         finally:
             if worker and worker.poll() is None:
                 worker.terminate()

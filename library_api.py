@@ -164,6 +164,10 @@ def register(app, queue, slots):
                         except FileNotFoundError:
                             pass
                     return {"stage": stage, "confirmed_skus": count, "version": version}
+        if not version:
+            worker = getattr(app.state, "library_worker", None)
+            stage = "preparing" if worker is not None and worker.poll() is None else "unavailable"
+            return {"stage": stage, "version": None}
         return {"stage": "ready", "version": version}
 
     @router.get("/catalog")
@@ -409,20 +413,30 @@ def register(app, queue, slots):
         return {"id": job.hex}
 
     @router.get("/runs/{job}/results")
-    def results(job: uuid.UUID, offset: int = Query(0, ge=0), scaffolds: bool = False, tier: Literal["matched", "review", "quarantined"] | None = None):
+    def results(
+        job: uuid.UUID, offset: int = Query(0, ge=0), scaffolds: bool = False,
+        tier: Literal["matched", "review", "quarantined"] | None = None,
+        pocket: int | None = Query(default=None, gt=0),
+    ):
         require(job)
         rs = runs.result_rows(job.hex)
+        sites = {r["result_pocket"]: r["result_structure"] for r in rs if r["result_pocket"]}
+        if pocket is not None:
+            rs = [r for r in rs if r["result_pocket"] == pocket]
         if tier:
             rs = [r for r in rs if r["tier"] == tier and (tier == "quarantined" or r["tier_rank"] is not None)]
         if scaffolds:
             seen = set()
             leaders = []
             for r in rs:
-                if r["tier_rank"] is not None and r["scaffold"] not in seen:
+                key = (r["result_pocket"], r["scaffold"])
+                if r["tier_rank"] is not None and key not in seen:
                     leaders.append(r)
-                    seen.add(r["scaffold"])
+                    seen.add(key)
             rs = leaders
-        return {"count": len(rs), "items": rs[offset : offset + 40]}
+        if len(sites) > 1 and pocket is None:
+            rs = sorted(rs, key=lambda r: (r["name"].casefold(), r["cid"]))
+        return {"count": len(rs), "items": rs[offset : offset + 40], "sites": sites}
 
     @router.get("/runs/{job}/results.csv")
     def export(job: uuid.UUID):

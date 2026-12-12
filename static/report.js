@@ -19,7 +19,7 @@
     get("settings").after(evidence);
   }
   get("stamp").textContent = timestamp + " 저장 · " + status[data.status] + " 시점의 결과";
-  get("origin").textContent = "PocketDock " + data.report_version + " · 라이브러리 " + request.version + " · 추가 물성 " +
+  get("origin").textContent = "PocketDock " + data.report_version + " · 라이브러리 " + request.version + " · 물성 자료 " +
     Array.from(new Set(rows.map(r => r.property_version))).join(", ") + " · 실행 " + data.job +
     " · 계산 환경 " + (request.engine ? JSON.stringify(request.engine) : "미기록") +
     " · 패널 SHA-256 " + (data.panel_hash || "미기록") +
@@ -37,12 +37,23 @@
     get("summary").append(group);
   }
 
-  const winners = new Set(rows.flatMap(r => r.views.filter(v => v.winner).map(v => v.id)));
-  get("mixedWarning").hidden = winners.size < 2;
+  const winners = new Map();
+  const byRow = new Map();
+  for (const r of rows) {
+    const v = r.views.find(v => v.winner);
+    if (!v) continue;
+    const key = JSON.stringify([v.sid, v.id]);
+    byRow.set(r, key);
+    winners.set(key, [v.sid?.toUpperCase(), v.method, v.label, "#" + v.id].filter(Boolean).join(" · "));
+  }
+  const scope = get("pocketScope");
+  for (const [key, label] of winners) scope.add(new Option(label, key));
+  scope.hidden = winners.size < 2;
+  scope.onchange = () => { get("sort").value = "asc"; refresh(); };
   const processed = rows.filter(r => r.status !== "unsearched").length;
   if (rows.length && (request.strategy !== "full" || processed < rows.length))
     get("stamp").textContent += " · " + (request.strategy !== "full" ? "표본 탐색" : "부분 결과") +
-      " · 패널 " + (processed*100/rows.length).toFixed(1) + "% 처리. 미탐색 후보는 평가되지 않았습니다.";
+      " · 패널 " + (processed*100/rows.length).toFixed(1) + "% 처리. 미탐색은 계산하지 않은 화합물입니다.";
   let selection;
   let revision = 0;
   function message(text) {
@@ -54,6 +65,9 @@
   async function showSite() {
     const token = ++revision;
     const view = selection.views[get("sites").selectedIndex];
+    const summary = get("poseSummary");
+    summary.hidden = !view;
+    summary.textContent = view ? poseText(view, selection.metrics) : "";
     if (!view) return message("저장된 통과 포즈가 없습니다.");
     if (view.error) return message(view.error);
     const pocket = data.sites[view.site];
@@ -96,23 +110,18 @@
       "#" + v.id, v.energy.toFixed(2) + " kcal/mol",
     ].filter(Boolean).join(" · "), v.id, false, v.winner)));
     get("facts").replaceChildren();
-    const m = r.metrics;
-    if (r.energy != null) {
-      fact("대표 포즈", r.energy.toFixed(2) + " kcal/mol · 접촉 " + m.contacts + " / 충돌 " + m.clashes +
-        (m.pose_rmsd_median_A == null ? "" : "\n포즈 간 RMSD 중앙값 " + m.pose_rmsd_median_A.toFixed(2) + " Å"));
-    }
     fact("상태 · 선택 경로", [states[r.status], r.stage, r.detail, r.view_note].filter(Boolean).join(" · "));
-    fact("예측 물성", propertyText(r));
-    fact("독성 근거", toxText(r));
+    fact("계산한 물성", propertyText(r));
+    fact("독성 시험 기록", toxText(r));
     fact("입체구조 검토", stereoText(r), !!r.stereo.unassigned);
     for (const o of r.products) {
       fact(o.review ? "구매 보류 · 공급 구조 확인 필요" : "공급사 · 재고 기록",
         [o.name, o.vendor, o.sku, o.checked, o.smiles, ...(o.source_sheets || [])].filter(Boolean).join(" · "), o.review);
     }
     fact("구조 군집 · 파마코포어 군집", r.group + " · " + (r.pharm_group ?? "미지정"));
-    fact("구조 검토 · 등급 내 순위", auditText(r), r.warnings.length > 0 || !!r.interference?.length);
+    fact("대표 포즈 · 구조 검토", auditText(r), r.warnings.length > 0 || !!r.interference?.length);
     fact("입력과 대표 포즈", identityText(r));
-    if (r.offer.observations?.length) fact("수용해도 원본별 기록 (mM)",
+    if (r.offer.observations?.length) fact("공급사 수용해도 (mM)",
       r.offer.observations.map(o => o.sheet + " 행 " + o.row + " · " + (o.water ?? "미기재")).join("\n"));
     showSite();
   }
@@ -120,7 +129,12 @@
     const term = get("search").value.trim().toLowerCase();
     const filter = get("filter").value;
     const tier = get("tier").value;
-    const matches = rows.filter(r => (!tier || (r.tier === tier && (tier === "quarantined" || r.tier_rank))) && (!filter || r.status === filter) &&
+    const mixed = !scope.value && winners.size > 1;
+    get("mixedWarning").hidden = !mixed;
+    const order = get("sort");
+    if (mixed) order.value = "name";
+    order.disabled = mixed;
+    const matches = rows.filter(r => (!scope.value || byRow.get(r) === scope.value) && (!tier || (r.tier === tier && (tier === "quarantined" || r.tier_rank))) && (!filter || r.status === filter) &&
       [r.name, r.cid, ...r.products.flatMap(o => [o.name || "", o.sku])].some(text => String(text).toLowerCase().includes(term)));
     const sort = get("sort").value;
     matches.sort((a, b) => {

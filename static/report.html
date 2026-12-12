@@ -34,6 +34,8 @@ td button { background:transparent; padding:3px 0; border:0; text-align:left; ov
 tbody tr { cursor:pointer }
 tr.selected { background:#d9efe7; box-shadow:inset 3px 0 #087568 }
 small,footer,#count,.caption { color:#506a64; font-size:13px }
+#poseSummary { white-space:pre-line; padding:10px 14px; background:#eff7f4; color:#145247; border-radius:10px; font-variant-numeric:tabular-nums }
+summary { cursor:pointer; color:#07695c; padding:7px 0 }
 #sites { width:100%; margin:6px 0 10px }
 #stage { position:relative; width:100%; aspect-ratio:1.38; min-height:230px; overflow:hidden; border-radius:12px; background:#172e31; margin:10px 0 }
 #libraryViewer,#notice { position:absolute; inset:0 }
@@ -56,11 +58,14 @@ footer { padding:8px }
     <small id="stamp"></small>
     <div id="summary"></div>
   </header>
+  <p class="caption" style="margin-top:14px">같은 구조와 포켓에서 Vina 점수가 낮을수록 유리한 자세로 예측합니다. 실제 결합과 효능은 실험으로 확인하세요.</p>
+  <details class="caption"><summary>계산 조건과 데이터 출처</summary><p id="origin"></p></details>
   <div class="workspace">
     <section>
-      <p id="mixedWarning" class="warning" hidden>서로 다른 포켓의 예측 점수가 섞여 있습니다. 같은 포켓 내 순위를 확인하세요. 실험 효능은 알 수 없습니다.</p>
+      <p id="mixedWarning" class="warning" hidden>대표 포켓이 여러 개라 이름순으로 표시합니다. 포켓 하나를 선택하면 점수순으로 볼 수 있습니다.</p>
       <div class="bar"><h2>화합물 결과</h2><span id="count" role="status"></span></div>
       <div class="bar">
+        <select id="pocketScope" aria-label="대표 구조와 포켓" hidden><option value="">모든 대표 포켓</option></select>
         <input type="search" id="search" aria-label="화합물 검색" placeholder="화합물명, 품번, InChIKey">
         <select id="tier" aria-label="구조 검토 등급"><option value="">모든 등급</option><option value="matched">입력·포즈 일치 순위</option><option value="review">구조 검토 필요 순위</option><option value="quarantined">격리 제품 · 순위 제외</option></select>
         <select id="sort" aria-label="정렬"><option value="asc">Vina 낮은 순</option><option value="desc">Vina 높은 순</option><option value="name">화합물 이름순</option></select>
@@ -68,7 +73,7 @@ footer { padding:8px }
       </div>
       <div id="list">
         <table>
-          <thead><tr><th>화합물</th><th>Vina<br>kcal/mol</th><th>상태</th></tr></thead>
+          <thead><tr><th>화합물</th><th>대표 Vina<br>kcal/mol</th><th>상태</th></tr></thead>
           <tbody id="rows"></tbody>
         </table>
       </div>
@@ -76,6 +81,7 @@ footer { padding:8px }
     <section id="inspector">
       <div class="bar"><h2 id="name"></h2><button id="refocusPose" hidden>리간드 중심으로</button></div>
       <label id="siteLabel">구조 · 포켓<select id="sites"></select></label>
+      <p id="poseSummary" aria-live="polite"></p>
       <div id="stage">
         <div id="libraryViewer" aria-label="Mol* 도킹 포즈"></div>
         <p id="notice" role="status"></p>
@@ -86,9 +92,8 @@ footer { padding:8px }
     </section>
   </div>
   <footer>
-    <p>Vina 점수는 선택한 구조와 포켓에서 얻은 예측값입니다. 서로 다른 포켓의 점수를 비교할 때는 결합 부위 차이를 고려하세요.</p>
+    <p>표에는 대표 포즈의 점수가 표시됩니다. 오른쪽에서 포켓을 바꾸면 선택한 포즈의 지표와 3D 구조가 함께 바뀝니다.</p>
     <p>QED는 1에 가까울수록 경구 약물과 물성이 비슷하고 SA는 1에 가까울수록 합성이 쉬운 편입니다. 미평가·미수록은 연결된 자료가 없다는 뜻입니다.</p>
-    <p>등급 내 순위는 품질을 통과한 대표 포즈의 점수 순입니다. 구조 일치는 구매 제품의 입체구조를 보증하지 않습니다. PAINS는 분석 간섭 가능성을 나타냅니다.</p>
-    <p id="origin"></p>
+    <p>구매 전 제품의 입체구조를 확인하세요. PAINS는 분석 간섭 가능성을 나타냅니다.</p>
   </footer>
 </main>

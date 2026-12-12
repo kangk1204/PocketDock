@@ -746,7 +746,9 @@ def result_rows(job):
             pockets[pocket] += 1
         site = metrics.get("representative") or {}
         result.update(
-            view_note="이전 기록 · 대표 포즈만 보관" if site.get("compared", 0) > 1 and not site.get("candidates") else "",
+            result_pocket=pocket if result.get("status") == "accepted" else None,
+            result_structure=site.get("structure") or fixed.get("sid"),
+            view_note="대표 포즈만 저장됨" if site.get("compared", 0) > 1 and not site.get("candidates") else "",
             products=offers, pocket_rank=pockets[pocket] if pocket and rank else None,
             stereo=stereo, tier=tier, tier_rank=rank, warnings=flags,
             input_smiles=r["smiles"], pose_key=key, pose_smiles=smiles,

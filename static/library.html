@@ -35,7 +35,7 @@
           <h1 data-help="재고 기록이 있는 화합물을 골라 패널 단위로 도킹합니다.">화합물 라이브러리</h1>
           <div id="releaseInfo" hidden>
             <span id="catalogCount" data-help="공급사 제품에서 재고 표기를 확인한 고유 화합물 수입니다."></span>
-            <span class="release-version" data-help="현재 화합물 목록과 패널을 만든 데이터 버전입니다.">릴리스 <code id="releaseVersion"></code></span>
+            <span class="release-version" id="releaseVersion" hidden></span>
           </div>
           <p id="catalogUpdate" class="note" role="status" hidden></p>
           <button id="useRelease" class="textbtn" hidden>최신 패널 열기</button>
@@ -194,7 +194,7 @@
                   <label for="strategy" data-help="전체를 도킹하거나, 다양한 구조를 뽑거나, 대표 화합물의 점수에 따라 다음 후보를 고릅니다.">탐색 방식</label
                   ><select id="strategy">
                     <option value="full">전수 도킹</option>
-                    <option value="hierarchy">계층 탐색 · 실험적</option>
+                    <option value="hierarchy">계층 탐색</option>
                     <option value="diverse" selected>다양성 표본</option>
                   </select>
                 </div>
@@ -363,23 +363,27 @@
               </div>
             </div>
             <p class="note">ZIP에 엑셀과 3D 보고서가 함께 들어 있습니다. 압축을 풀고 HTML 파일을 브라우저에서 열면 오프라인에서도 포즈를 볼 수 있습니다.</p>
-            <p id="representativeNote" class="note" hidden>점수와 RMSD는 각 화합물의 대표 포켓에서 얻은 값입니다. 같은 부위에서 화합물을 비교하려면 단일 포켓 고정을 선택하세요.</p>
+            <p id="representativeNote" class="note" hidden>표에는 대표 포즈 점수가 표시됩니다. 구조와 포켓 번호가 같은 화합물끼리 비교하세요.</p>
             <p id="validation" class="note"></p>
             <div class="result-workspace">
               <section class="result-list" aria-label="화합물 결과 목록">
-                <label for="resultScope" data-help="전체 결과를 보거나, 같은 골격에서 점수가 가장 낮은 통과 화합물만 봅니다.">결과 보기</label>
+                <div id="resultPocketField" hidden>
+                  <label for="resultPocket">대표 구조와 포켓</label>
+                  <select id="resultPocket"><option value="">모든 포켓 · 이름순</option></select>
+                </div>
+                <label for="resultScope" data-help="전체 결과를 보거나, 같은 포켓과 골격에서 점수가 가장 낮은 통과 화합물만 봅니다.">결과 보기</label>
                 <select id="resultScope">
                   <option value="false">모든 화합물</option>
                   <option value="matched">입력·포즈 일치 순위</option>
                   <option value="review">구조 검토 필요 순위</option><option value="quarantined">격리 제품 · 순위 제외</option>
-                  <option value="true">골격별 최저 점수 통과 포즈</option>
+                  <option value="true">포켓별로 골격당 한 종씩 보기</option>
                 </select>
                 <div class="lib-scroll" id="resultScroll" tabindex="0" role="region" aria-label="화합물 결과 표">
                   <table>
                     <thead>
                       <tr>
                         <th scope="col" data-help="화합물을 선택하면 도킹 포즈와 물성, 독성 근거를 확인할 수 있습니다.">화합물</th>
-                        <th scope="col" data-help="대표 포즈의 계산 점수입니다. 같은 포켓에서는 낮을수록 결합에 유리한 것으로 예측됩니다.">Vina <small>kcal/mol</small></th>
+                        <th scope="col" data-help="대표 포즈의 계산 점수입니다. 같은 포켓에서는 낮을수록 결합에 유리한 것으로 예측됩니다.">대표 Vina <small>kcal/mol</small></th>
                         <th scope="col" data-help="품질 통과, 제외, 실패 또는 아직 탐색하지 않은 상태입니다.">상태</th>
                       </tr>
                     </thead>
@@ -400,6 +404,7 @@
                   <select id="comparedSites"></select>
                 </div>
                 <p id="libPoseNote" role="status"></p>
+                <p id="resultMetrics" aria-live="polite" hidden></p>
                 <div id="libraryStage">
                   <div id="libraryViewer" aria-label="선택한 도킹 포즈의 회전 가능한 Mol* 3D 뷰"></div>
                   <p id="posePlaceholder">표에서 화합물을 선택하세요.</p>
@@ -409,19 +414,18 @@
                 </div>
                 <img id="resultImage" alt="도킹 입력 2D 구조" width="220" height="130" hidden>
                 <dl id="resultFacts" hidden>
-                  <div><dt>구조 검토 · 등급 내 순위</dt><dd id="resultAudit"></dd></div>
+                  <div><dt>대표 포즈 · 구조 검토</dt><dd id="resultAudit"></dd></div>
                   <div><dt>입력과 대표 포즈</dt><dd id="resultIdentity"></dd></div>
                   <div><dt data-help="표준화한 공급 구조의 InChIKey를 ChEMBL 36과 대조합니다. 키가 같아도 지정되지 않은 입체정보는 남습니다.">입체구조 검토</dt><dd id="resultStereo"></dd></div>
-                  <div><dt>포즈 해석</dt><dd>점수 1위는 계산상 가장 유리한 자세입니다. 실제 결합 자세와 다를 수 있습니다.</dd></div>
-                  <div><dt data-help="용해도는 물에 녹는 양의 예측치입니다. QED는 1에 가까울수록 약물과 물성이 비슷하고, SA는 1에 가까울수록 합성이 쉬운 편입니다.">도킹 전 물성</dt><dd id="resultProperties"></dd></div>
-                  <div><dt data-help="Ames는 돌연변이원성, 피부 감작성은 알레르기 반응, ClinTox는 임상 독성 실패 기록을 봅니다. 미평가는 연결된 시험 자료가 없다는 뜻입니다.">독성 근거</dt><dd id="resultTox"></dd><dd class="note">미평가·미수록은 해당 구조에 연결된 자료가 없다는 뜻입니다.</dd></div>
+                  <div><dt>포즈 해석</dt><dd>같은 구조와 포켓에서 점수가 낮을수록 유리한 자세로 예측합니다. 실제 결합은 실험으로 확인하세요.</dd></div>
+                  <div><dt data-help="용해도는 물에 녹는 양의 예측치입니다. QED는 1에 가까울수록 약물과 물성이 비슷하고, SA는 1에 가까울수록 합성이 쉬운 편입니다.">계산한 물성</dt><dd id="resultProperties"></dd></div>
+                  <div><dt data-help="Ames는 돌연변이원성, 피부 감작성은 알레르기 반응, ClinTox는 임상 독성 실패 기록을 봅니다. 미평가는 연결된 시험 자료가 없다는 뜻입니다.">독성 시험 기록</dt><dd id="resultTox"></dd><dd class="note">미평가·미수록은 해당 구조에 연결된 자료가 없다는 뜻입니다.</dd></div>
                   <div><dt data-help="이 화합물을 조사한 탐색 단계와 품질 검사 결과입니다.">상태 · 선택 경로</dt><dd id="resultReason"></dd></div>
                   <div><dt data-help="재고 기록이 있는 제품의 공급사와 주문 번호입니다.">공급사 · 품번</dt><dd id="resultOffer"></dd></div>
                   <div><dt data-help="비슷한 분자 구조 및 2D 파마코포어 특징을 가진 화합물 집단입니다.">구조 · 파마코포어 군집</dt><dd id="resultGroup"></dd></div>
-                  <div><dt data-help="대표 포즈의 점수, 접촉한 잔기 수와 원자 충돌 수, 같은 포켓의 포즈 간 RMSD 중앙값입니다.">대표 포즈 지표</dt><dd id="resultMetrics"></dd></div>
                 </dl>
                 <button id="resultBranch" type="button" class="textbtn" hidden></button>
-                <p id="propertySource" class="note" hidden></p>
+                <details class="note"><summary>계산 조건과 데이터 출처</summary><p id="propertySource"></p></details>
               </section>
             </div>
           </div>

@@ -453,6 +453,8 @@ html:has(#batchNotice[data-pinned]:not([hidden]), #availablePanel:not([hidden]))
 #resultScroll .textbtn { min-height: 32px; font-size: 14px; overflow-wrap: anywhere; }
 .results-pages { justify-content: space-between; font-size: 13px; }
 #comparedLabel { margin-top: 10px; }
+#resultMetrics { margin: 10px 0; padding: 10px 14px; background: #eff7f4; color: #145247; border-radius: 10px; white-space: pre-line; font-variant-numeric: tabular-nums; }
+#resultPocketField { margin-bottom: 12px; }
 #libPoseNote { margin: 8px 0; font-size: 14px; overflow-wrap: anywhere; }
 #libraryStage {
   position: relative;

@@ -1,7 +1,19 @@
 "use strict";
+function poseText(view, metrics) {
+  const m = view.winner ? metrics : view;
+  const rmsd = m.pose_rmsd_median_A;
+  const count = m.pose_rmsd_n;
+  return [
+    (view.winner ? "대표 포즈" : "비교 포즈") + " · " + view.energy.toFixed(2) + " kcal/mol",
+    "접촉 " + (m.contacts ?? "미기록") + " / 충돌 " + (m.clashes ?? "미기록"),
+    rmsd != null ? "포즈 간 RMSD 중앙값 " + rmsd.toFixed(2) + " Å" + (count != null ? " · " + count + "개 비교" : "")
+      : m.poses === 1 ? "포즈 1개 · RMSD 비교 불가" : "RMSD 미산출",
+  ].join("\n");
+}
+
 function auditText(r) {
   const grade = r.tier === "quarantined" ? "격리 · 순위 제외" : r.tier === "review" ? "검토 필요" : r.pose_key ? "입력·포즈 일치" : "입력 검토";
-  return [grade + (r.tier_rank ? " · 등급 내 " + r.tier_rank + "위" : ""),
+  return [grade,
     ...(r.pocket_rank ? ["동일 포켓 " + r.pocket_rank + "위"] : []),
     ...r.warnings, r.interference == null ? "PAINS 미검토" :
       r.interference.length ? "PAINS 간섭 경고 · " + r.interference.join(", ") : "PAINS 경고 없음",
@@ -11,7 +23,7 @@ function identityText(r) {
   return ["입력 · " + r.input_smiles, r.cid,
     r.offer.smiles && r.offer.smiles !== r.input_smiles && "공급사 원문 · " + r.offer.smiles + "\n표준화 과정에서 염, 전하 또는 표기 방식이 달라질 수 있습니다.",
     r.pose_key && "대표 포즈 · " + r.pose_smiles, r.pose_key,
-    "추가 물성 · " + r.property_version, "공급사 수용해도 · " + (r.offer.water ?? "미기재") + " (mM 원문) · " + r.water_version].filter(Boolean).join("\n");
+    "공급사 수용해도 (mM) · " + (r.offer.water ?? "미기재")].filter(Boolean).join("\n");
 }
 function stereoText(r) {
   const review = r.stereo;
@@ -34,12 +46,12 @@ function toxText(r) {
 }
 const concentration = new Intl.NumberFormat("ko-KR", { maximumSignificantDigits: 2 });
 function propertyText(r) {
-  const micromolar = r.solubility_uM ?? 10 ** (r.logS + 6);
+  const micromolar = r.solubility_uM ?? (r.logS == null ? null : 10 ** (r.logS + 6));
   return [
-    "예측 수용해도 약 " + concentration.format(micromolar) + " µM (logS " + r.logS + ")",
+    micromolar == null ? "예측 수용해도 미산출" : "예측 수용해도 약 " + concentration.format(micromolar) + " µM" + (r.logS == null ? "" : " (logS " + r.logS + ")"),
     "약물 유사도 QED " + (r.qed == null ? "미산출" : r.qed.toFixed(2) + " / 1"),
     "경구 물성 위반 " + (r.ro5 == null ? "미수록" : r.ro5 + " / 4개"),
-    "합성 난이도 SA " + r.sa.toFixed(1) + " / 10",
+    "합성 난이도 SA " + (r.sa == null ? "미산출" : r.sa.toFixed(1) + " / 10"),
   ].join("\n");
 }
 

@@ -79,12 +79,12 @@ def result_workbook(run, rows):
         "2D 파마코포어 군집",
         "파마코포어 특징 쌍 패턴 수",
         "공급사 수용해도 (mM·원문)",
-        "추가 지표 출처 릴리스",
+        "추가 지표 출처 버전",
         "입체정보 검토",
         "미지정 입체 요소 수",
         "ChEMBL 36 동일 InChIKey",
         "도킹 입력 SMILES", "대표 포즈 InChIKey", "대표 포즈 SMILES",
-        "구조 검토 등급", "등급 내 순위", "확인 사항", "PAINS 간섭 경고", "수용해도 원본별 기록", "공급사 수용해도 출처 릴리스", "동일 포켓 순위", "제품 검토", "포즈 보관 범위",
+        "구조 검토 등급", "등급 내 순위", "확인 사항", "PAINS 간섭 경고", "수용해도 원본별 기록", "공급사 수용해도 출처 버전", "동일 포켓 순위", "제품 검토", "포즈 보관 범위",
     ]
     append_row(results, headers)
     comparisons = book.create_sheet("구조·포켓 비교")
@@ -218,6 +218,7 @@ def result_workbook(run, rows):
     info = book.create_sheet("실행 정보")
     append_row(info, ["항목", "값"])
     for key, value in [
+        ("비교 방법", "대표 구조와 포켓 ID가 같은 행끼리 동일 포켓 순위를 비교하세요."),
         ("계산 환경", json.dumps(req.get("engine"), ensure_ascii=False) if req.get("engine") else "미기록"),
         ("패널 SHA-256", run.get("panel_hash") or "미기록"),
         ("최대 화합물 수", "전체" if req["strategy"] == "full" else req.get("budget")),
@@ -242,13 +243,13 @@ def result_workbook(run, rows):
         ("라이브러리 버전", req["version"]),
         (
             "추가 지표 출처",
-            "QED·ClinTox·2D 파마코포어는 각 행의 출처 릴리스에서 동일한 표준화 구조로 연결한 값입니다.",
+            "QED·ClinTox·2D 파마코포어는 각 행의 출처 버전에서 동일한 표준화 구조로 연결한 값입니다.",
         ),
         ("탐색 방식", req["strategy"]),
         ("Vina 탐색 강도", req["exhaustiveness"]),
         ("패널 화합물 수", len(rows)),
         ("구조 검토 등급", "입력과 대표 포즈의 구조 식별자를 대조합니다. 실제 제품의 입체구조를 보증하지 않습니다."),
-        ("등급 내 순위", "격리 제품을 제외한 품질 통과 결과를 등급별로 나눈 뒤 Vina 점수 오름차순, 동점은 화합물 ID 순입니다."),
+        ("등급 내 순위", "여러 포켓이 섞일 수 있습니다. 격리 제품을 제외한 품질 통과 결과를 등급별로 나눈 뒤 Vina 점수 오름차순, 동점은 화합물 ID 순입니다."),
         ("미지정 입체정보", "생성된 입체배치는 제품과 다를 수 있습니다. 구매 전 확인하세요."),
         ("PAINS", "분석 간섭 가능성을 알리는 구조 경고입니다."),
         ("공급사 수용해도", "0은 원문 표기입니다. 미기재 또는 N/A와 구별하며 실측 여부는 별도 확인하세요."),

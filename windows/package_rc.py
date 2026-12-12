@@ -9,7 +9,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DIST = ROOT / "dist" / "PocketDock-v0.3.0-rc.1"
+DIST = ROOT / "dist" / "PocketDock-v0.3.0-rc.2"
 LICENSES = [
     "windows/Go-LICENSE.txt",
     "windows/uv-LICENSE.txt",

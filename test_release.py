@@ -59,3 +59,65 @@ class ReleaseTests(unittest.TestCase):
                     acquire(second, shared=True, wait=False)
             with path.open("a") as third:
                 acquire(third, wait=False)
+
+    def test_library_startup_reports_worker_failure(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        from fastapi import FastAPI
+
+        import library_api
+
+        app = FastAPI()
+        with patch.object(app, "include_router") as register:
+            library_api.register(app, None, None)
+        routes = register.call_args.args[0].routes
+        status = next(r.endpoint for r in routes if r.path.endswith("/build-status"))
+        with (
+            TemporaryDirectory() as folder,
+            patch.object(library_api, "DIR", Path(folder)),
+            patch.object(library_api, "SOURCE", Path(folder)),
+        ):
+            app.state.library_worker = SimpleNamespace(poll=Mock(return_value=None))
+            self.assertEqual(status()["stage"], "preparing")
+            app.state.library_worker.poll.return_value = 1
+            self.assertEqual(status()["stage"], "unavailable")
+            (Path(folder) / "current").write_text("test-version")
+            self.assertEqual(status()["stage"], "ready")
+
+    def test_scope_before_paging_and_scaffold_selection(self):
+        import uuid
+
+        from fastapi import FastAPI
+
+        import library_api
+
+        app = FastAPI()
+        with patch.object(app, "include_router") as register:
+            library_api.register(app, None, None)
+        routes = register.call_args.args[0].routes
+        results = next(r.endpoint for r in routes if r.path.endswith("/results"))
+        rows = [
+            dict(
+                result_pocket=site,
+                result_structure="A",
+                scaffold="same",
+                tier_rank=i + 1,
+                cid=str(i),
+                name=name,
+            )
+            for i, (site, name) in enumerate([(1, "C"), (2, "B"), (1, "A")])
+        ]
+        with (
+            patch("library_api.require"),
+            patch("library_runs.result_rows", return_value=rows),
+        ):
+            job = uuid.uuid4()
+            all_rows = results(job, offset=0, pocket=None)
+            self.assertEqual([r["name"] for r in all_rows["items"]], ["A", "B", "C"])
+            self.assertEqual(
+                results(job, offset=0, pocket=None, scaffolds=True)["count"], 2
+            )
+            selected = results(job, offset=1, pocket=1)
+            self.assertEqual(selected["count"], 2)
+            self.assertEqual(selected["items"][0]["name"], "A")

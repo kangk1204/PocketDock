@@ -233,7 +233,7 @@ async function estimate() {
   $("budget").disabled = p.strategy === "full";
   $("budgetHelp").textContent = p.strategy === "full"
     ? "전수 도킹은 전체를 처리합니다. 수를 제한하려면 다양성 표본 또는 계층 탐색을 선택하세요."
-    : p.strategy === "hierarchy" ? "실험적 기능입니다. 3개 표적 검증에서 상위 후보 회수율 기준을 충족하지 못했습니다."
+    : p.strategy === "hierarchy" ? "계층 탐색은 상위 후보를 놓칠 수 있습니다. 전체 후보를 비교하려면 전수 도킹을 선택하세요."
     : "구조 다양성을 고려해 최대 화합물 수만큼 선택합니다.";
   if (
     (p.pocket !== null && !p.pocket) ||
@@ -252,13 +252,13 @@ async function estimate() {
     const unavailable =
       p.strategy === "hierarchy" && d.total > 500 && !d.validated;
     $("estimate").textContent = unavailable
-      ? "이 패널은 중규모 계층 탐색 검증 전입니다. 전수 또는 500종 이하를 선택하세요."
+      ? "계층 탐색은 500종 이하로 설정하세요. 더 큰 패널은 전수 도킹을 선택하세요."
       : optionLabel("strategy", p.strategy) + " · " + d.total.toLocaleString() +
         "종 중 " + d.attempts.toLocaleString() + "종 도킹 · " +
-        (p.pocket ? "공통 포켓 1개 · 동일 입력 캐시 사용 가능 · " : "최대 3개 포켓 · 캐시 미사용 · ") +
+        (p.pocket ? "공통 포켓 1개 · " : "최대 3개 포켓 · ") +
         (d.range_minutes
-          ? "동일 도킹 조건 실측 기준 약 " + d.range_minutes.join("–") + "분"
-          : "동일 조건의 시간 표본 수집 중") + " (표본 " + d.samples + "건)";
+          ? "예상 시간 약 " + d.range_minutes.join("–") + "분"
+          : "계산이 시작되면 예상 시간이 표시됩니다.");
     if (d.total && p.strategy !== "full") {
       $("sampleHint").hidden = false;
       setText("sampleHint", "표본 탐색 · " + (100*d.attempts/d.total).toFixed(1) +
@@ -563,6 +563,9 @@ function resetRun(id) {
   last = null;
   roff = 0;
   $("libHistory").value = job || "";
+  $("resultMetrics").hidden = true;
+  $("resultPocket").value = "";
+  $("resultPocketField").hidden = true;
   $("comparedLabel").hidden = true;
   posePlaceholder("표에서 화합물을 선택하세요.");
   $("resultFacts").hidden = true;
@@ -606,6 +609,7 @@ async function pose(r, candidate, representative) {
     : representative ? [representative.structure, representative.method + " " + representative.label].join(" · ")
       : "공통 포켓 #" + pocket;
   const isWinner = !candidate || candidate.id === representative?.pocket;
+  setText("resultMetrics", poseText({ ...candidate, winner: isWinner, energy: candidate?.energy ?? r.energy }, JSON.parse(r.metrics || "null") || {}));
   setText("libPoseNote", [r.name, siteName, isWinner ? "대표 포즈" : "비교 포즈"].join(" · "));
   posePlaceholder("포즈를 불러오는 중…");
   try {
@@ -623,6 +627,7 @@ function inspectResult(r, redraw = true) {
   const site = metrics?.representative;
   for (const b of $("resultRows").querySelectorAll("button[data-cid]"))
     b.setAttribute("aria-pressed", String(b.dataset.cid === r?.cid));
+  $("resultMetrics").hidden = r?.status !== "accepted";
   $("resultImage").hidden = !r;
   if (r) $("resultImage").src = "/api/library/depict/" + lastRequest.version + "/" + encodeURIComponent(r.cid);
   $("resultFacts").hidden = !r;
@@ -644,13 +649,7 @@ function inspectResult(r, redraw = true) {
       $("resultOffer").append(o.review ? label + " · 구매 보류" : link(label, o.url),
         node("small", "재고 확인 " + o.checked), node("br"));
     }
-    const poseMetrics = metrics ? [
-      site ? site.structure + " · " + site.method + " " + site.label + " · " + site.compared + "개 비교" : [r.fixed?.sid?.toUpperCase(), r.fixed?.method, r.fixed?.label, "공통 포켓 #" + lastRequest.pocket].filter(Boolean).join(" · "),
-      r.energy.toFixed(2) + " kcal/mol · 접촉 " + metrics.contacts + " / 충돌 " + metrics.clashes,
-      metrics.pose_rmsd_median_A != null ? "RMSD " + metrics.pose_rmsd_median_A.toFixed(2) + " Å · " + metrics.pose_rmsd_n + "개 비교"
-        : metrics.poses === 1 ? "단일 포즈" : "RMSD 미산출",
-    ].join("\n") : "—";
-    setText("resultMetrics", poseMetrics);
+    if (r.status !== "accepted") setText("resultMetrics", "—");
     setText("resultBranch", "군집 " + r.group + " 전수 계산");
   }
   if (!redraw) return;
@@ -678,9 +677,18 @@ let resultRev = 0;
 async function results() {
   const id = job, o = roff, rev = ++resultRev;
   const scope = $("resultScope").value;
+  const pocket = $("resultPocket").value;
   const query = ["matched", "review", "quarantined"].includes(scope) ? "&tier=" + scope : "&scaffolds=" + scope;
-  const v = await api("/runs/" + id + "/results?offset=" + o + query, undefined, 20000);
+  const v = await api("/runs/" + id + "/results?offset=" + o + query + (pocket ? "&pocket=" + pocket : ""), undefined, 20000);
   if (rev !== resultRev || id !== job || o !== roff || scope !== $("resultScope").value) return;
+  const sites = Object.entries(v.sites || {});
+  $("resultPocketField").hidden = sites.length < 2;
+  const picker = $("resultPocket");
+  if (picker.options.length !== sites.length + 1 || sites.some(([key], i) => picker.options[i+1].value !== key)) {
+    picker.replaceChildren(opt("", "모든 포켓 · 이름순"), ...sites.map(([key, sid]) =>
+      opt(key, (sid || "").toUpperCase() + " #" + key + " · 점수순")));
+    picker.value = pocket;
+  }
   const tbody = $("resultRows");
   const focused = tbody.contains(document.activeElement) ? document.activeElement.dataset.cid : null;
   tbody.replaceChildren();
@@ -699,7 +707,10 @@ async function results() {
     nameCell.append(b);
     if (r.warnings.length > 0 || r.interference?.length)
       nameCell.append(Object.assign(node("small", [r.warnings[0], r.interference?.length ? "PAINS" : ""].filter(Boolean).join(" · ")), { className: "needs-review" }));
-    tr.insertCell().textContent = r.energy == null ? "—" : r.energy.toFixed(2);
+    const score = tr.insertCell();
+    score.textContent = r.energy == null ? "—" : r.energy.toFixed(2);
+    const rep = JSON.parse(r.metrics || "null")?.representative;
+    if (rep) score.append(node("small", rep.structure + " #" + rep.pocket));
     tr.insertCell().textContent = labels[r.status] || r.status;
     if (focused === r.cid) b.focus({ preventScroll: true });
   }
@@ -758,7 +769,7 @@ function panelForecast(s) {
   if (eta.state === "overrun") {
     const detail = eta.later_count > 0
       ? "현재 화합물 이후 " + eta.later_count.toLocaleString() + "종에 " + durationText(eta.later_seconds) + " 예상"
-      : "마지막 화합물이 기존 표본보다 오래 걸리고 있습니다.";
+      : "마지막 화합물을 계산하고 있습니다.";
     return { remaining: "재산정 중", detail };
   }
   const now = new Date();
@@ -798,7 +809,7 @@ function updateElapsed() {
   const seconds = Math.max(0, Math.floor((Date.now() - elapsedSince) / 1000));
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor(seconds % 3600 / 60);
-  setText("elapsed", "접수 후 " + (hours ? hours + "시간 " : "") +
+  setText("elapsed", "경과 시간 " + (hours ? hours + "시간 " : "") +
     minutes + "분 " + String(seconds % 60).padStart(2, "0") + "초");
 }
 setInterval(() => { if (elapsedSince) updateElapsed(); }, 1000);
@@ -810,7 +821,7 @@ function renderContext(p) {
     optionLabel("category", p.category) + " / " + optionLabel("profile", p.profile),
     optionLabel("strategy", p.strategy),
   ].join(" · ") : "";
-  setText("batchContext", context + (p?.version && version && p.version !== version ? " · 이전 릴리스 " + p.version + " · 재개하면 기존 패널이 유지됩니다." : ""));
+  setText("batchContext", context + (p?.version && version && p.version !== version ? " · 재개하면 처음 선택한 패널로 이어집니다." : ""));
   setText("runTitle", context || "패널 도킹");
 }
 function panelFinalizing(s) {
@@ -839,7 +850,7 @@ function renderRunControls() {
   }
   for (const id of ["resumeBatch", "bannerResume"]) {
     $(id).hidden = !["paused", "failed"].includes(s.status);
-    setText(id, version && s.request?.version && s.request.version !== version ? "이전 릴리스로 재개" : "도킹 재개");
+    setText(id, version && s.request?.version && s.request.version !== version ? "기존 패널로 재개" : "도킹 재개");
     $(id).disabled = submitting;
   }
   if (!canPause || sending || s.stop) closePausePrompt("progressStatus");
@@ -1022,16 +1033,17 @@ async function poll(openWhenActive = false) {
   renderProgress(s);
   if (busy && openWhenActive && !monitorFolded) openMonitor();
   $("batchOutput").hidden = false;
-  const supplemented = s.property_reference && s.property_reference !== p.version;
-  $("propertySource").hidden = !supplemented;
-  if (supplemented)
-    $("propertySource").textContent = "실행 패널 " + p.version +
-      " · 동일 구조의 QED·ClinTox·파마코포어 출처 " + s.property_reference;
+  setText("propertySource", [
+    "실행 " + id, "화합물 목록 " + p.version,
+    "물성 자료 " + (s.property_reference || p.version),
+    "탐색 강도 " + (p.exhaustiveness ?? "미기록"),
+    "계산 환경 " + (p.engine ? JSON.stringify(p.engine) : "미기록"),
+  ].join(" · "));
   $("representativeNote").hidden = p.pocket != null;
   $("resultCoverage").hidden = !s.total || (p.strategy === "full" && s.processed === s.total);
   if (s.total) setText("resultCoverage", (p.strategy !== "full" ? "표본 탐색" : "부분 결과") +
     " · " + s.processed + " / " + s.total + "종 처리 (" + (s.processed*100/s.total).toFixed(1) +
-    "%). 미탐색 화합물의 결합 여부는 알 수 없습니다.");
+    "%). 미탐색은 계산하지 않은 화합물입니다.");
   $("fullBatch").hidden = s.status !== "complete" || s.total === s.processed;
   $("bundleLink").href = "/api/library/runs/" + id + "/results.zip";
   $("reportLink").href = "/api/library/runs/" + id + "/results.html";
@@ -1055,14 +1067,14 @@ async function poll(openWhenActive = false) {
         ? "소규모 참고값"
         : d.passed
           ? "이 포켓 기준 통과"
-          : "중규모 승인 기준 미충족")
+          : "상위 후보 회수율 기준 미달")
     : "";
   if (d?.summary) {
     const stats = d.summary.recall;
     $("validation").textContent += " · 5회 평균 " + (stats.mean * 100).toFixed(1) +
       "% · 표준편차 " + (stats.sd * 100).toFixed(1) + "%p · 최저 " + Math.round(stats.worst * 100) + "%";
   }
-  if (d) $("validation").textContent += d.valid == null ? " · 이전 검증 기준" :
+  if (d) $("validation").textContent += d.valid == null ? "" :
     " · 유효 점수 " + d.valid + "/" + d.panel + "종 (최소 " + d.min_valid + "종)";
   if (d?.runs?.[0]?.full_seconds > 0) {
     const seconds = d.runs.reduce((total, run) => total + run.hierarchy_seconds, 0) / d.runs.length;
@@ -1076,7 +1088,7 @@ async function poll(openWhenActive = false) {
       a.paired +
       "종 · " +
       (a.ef5 == null
-        ? "활성 농축 평가 표본 부족"
+        ? "활성 화합물 수가 적어 비교하기 어렵습니다."
         : "EF5% " +
           a.ef5.toFixed(2) +
           " · 활성 골격 회수 " +
@@ -1233,7 +1245,7 @@ $("recommendSite").onclick = async () => {
 };
 $("targetHits").onchange = () => lookupTarget(1);
 $("structures").onchange = () => lookupTarget(2);
-$("resultScope").onchange = () => {
+$("resultPocket").onchange = $("resultScope").onchange = () => {
   roff = 0;
   $("resultScroll").scrollTop = 0;
   results().catch(error);
@@ -1334,13 +1346,23 @@ $("useRelease").onclick = () => {
   if (!busy && !submitting) location.reload();
 };
 async function loadCatalog() {
-  const state = await api("/build-status");
+  let state;
+  try {
+    state = await api("/build-status");
+  } catch {
+    $("catalogUpdate").hidden = false;
+    setText("catalogUpdate", "앱에 연결할 수 없습니다. PocketDock 실행 창을 확인하세요. 6초 후 다시 연결합니다.");
+    setTimeout(() => loadCatalog().catch(error), 6000);
+    return;
+  }
   if (!state.version) {
     $("libSetup").disabled = $("libDockSetup").disabled = true;
     $("catalogUpdate").hidden = false;
-    setText("catalogUpdate", state.stage === "supplier" ? "공급사 재고 확인 중 · " + (state.confirmed_skus ?? 0) + "개 확인" :
+    setText("catalogUpdate", state.stage === "unavailable" ?
+      "화합물 목록을 만들지 못했습니다. 인터넷 연결과 여유 공간을 확인하세요. 진행 중인 작업을 마친 뒤 앱을 다시 열어 주세요." :
+      state.stage === "supplier" ? "공급사 재고 확인 중 · " + (state.confirmed_skus ?? 0) + "개 확인" :
       state.stage === "index" ? "구조 필터와 군집 계산 중입니다." :
-      "라이브러리 준비를 기다리고 있습니다. 지연되면 서버 창에서 오류를 확인하세요.");
+      "화합물 목록을 준비하고 있습니다. 워크벤치는 지금 사용할 수 있습니다.");
     setTimeout(() => loadCatalog().catch(error), 6000);
     return;
   }
@@ -1348,8 +1370,9 @@ async function loadCatalog() {
   const c = await api("/catalog");
   version = c.version;
   buildStatus();
-  $("catalogCount").textContent = "재고 근거가 있는 화합물 " + c.compounds.toLocaleString() + "종";
-  $("releaseVersion").textContent = version + (c.quarantined ? " · 공급 원본 검토 보류 " + c.quarantined + "건" : "");
+  $("catalogCount").textContent = "재고 기록이 있는 화합물 " + c.compounds.toLocaleString() + "종";
+  $("releaseVersion").hidden = !c.quarantined;
+  setText("releaseVersion", "제품 정보 확인 필요 " + c.quarantined + "건");
   $("releaseInfo").hidden = false;
   for (const [k, v] of Object.entries(c.categories))
     $("category").add(opt(k, v));

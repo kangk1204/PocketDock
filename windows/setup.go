@@ -53,8 +53,8 @@ func install() error {
 		return fmt.Errorf("LOCALAPPDATA is missing")
 	}
 	base = filepath.Join(base, "Programs", "PocketDockRC")
-	target := filepath.Join(base, fmt.Sprintf("rc1-%.12x", sha256.Sum256(payload)))
-	fmt.Println("PocketDock Research Beta 0.3.0-rc.1 (Windows x64)")
+	target := filepath.Join(base, fmt.Sprintf("rc2-%.12x", sha256.Sum256(payload)))
+	fmt.Println("PocketDock (Windows x64)")
 	fmt.Println("Install location:", target)
 	fmt.Println("Online setup requires at least 6 GB free space. Research files stay in LocalAppData/PocketDock/data.")
 	fmt.Print("Install and start PocketDock? [y/N] ")
