@@ -10,8 +10,8 @@ from collections import Counter
 from contextvars import ContextVar
 from functools import lru_cache
 from itertools import islice
-from threading import RLock
 from pathlib import Path
+from threading import RLock
 from typing import Literal
 
 import requests
@@ -449,6 +449,12 @@ def register(app, queue, slots, worker=runs.run):
                 raise
         return {"id": job}
 
+    def schedule_eta(row):
+        eta = row.get("eta")
+        if eta and eta.get("finish_at") and queue.preferences.mode == "night":
+            now = time.time()
+            eta["finish_at"] = queue.preferences.finish_time(now, max(0, eta["finish_at"] - now))
+
     @router.get("/runs")
     def history(archive: bool = False):
         with runs.database() as db:
@@ -471,6 +477,7 @@ def register(app, queue, slots, worker=runs.run):
                 )
                 if row["status"] in ("queued", "running"):
                     row.update(runs.panel_progress(db, row, p))
+                    schedule_eta(row)
                 result.append(row)
             return result
 
@@ -502,6 +509,7 @@ def register(app, queue, slots, worker=runs.run):
         require(job)
         ticket = queue.ticket("library", job.hex)
         result = runs.summary(job.hex)
+        schedule_eta(result)
         if result["status"] == "queued":
             result["ticket"] = ticket
         return result

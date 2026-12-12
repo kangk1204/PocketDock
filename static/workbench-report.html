@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PocketDock · 워크벤치 보고서</title>
+<style>
+* {box-sizing:border-box}
+body {margin:0;background:#f3f6f4;color:#193330;font:15px/1.6 system-ui,sans-serif;word-break:keep-all}
+main {max-width:1350px;margin:auto;padding:clamp(12px,3vw,40px)}
+header {background:linear-gradient(110deg,#103835,#1c6156);padding:24px 30px;border-radius:18px;color:white}
+h1 {margin:4px 0;font-size:clamp(22px,3vw,34px)}
+h2 {font-size:19px;margin:0 0 14px}
+article {display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:18px;margin-top:18px}
+section {background:white;padding:20px;border:1px solid #d6e3dd;border-radius:16px}
+dl {margin:0;display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 14px;font-size:14px}
+dt {color:#346354;font-weight:650} dd {margin:0;overflow-wrap:anywhere}
+details {margin-top:16px} summary {cursor:pointer;color:#075f51;font-weight:650}
+#stage {position:relative;width:100%;aspect-ratio:1.35;min-height:260px;background:#102331;border-radius:12px;overflow:hidden}
+#libraryViewer,#notice {position:absolute;inset:0}
+#notice {display:grid;place-items:center;color:white;padding:14px}
+[hidden] {display:none!important}
+@media(max-width:800px){article{grid-template-columns:minmax(0,1fr)}}
+</style></head>
+<body><main><header>PocketDock · 워크벤치 보고서<h1 id="title"></h1>대표 포즈의 예측 점수입니다. 실제 결합과 효능은 실험으로 확인하세요.</header>
+<article><section><h2>실행 정보</h2><dl id="facts"></dl><details><summary>포즈별 Vina 점수 (kcal/mol)</summary><ol id="scores"></ol></details></section>
+<section><h2>대표 포즈</h2><button id="refocusPose" hidden></button>
+<div id="stage"><div id="libraryViewer" aria-label="Mol* 도킹 포즈"></div><div id="notice">3D 포즈를 준비하고 있습니다…</div></div>
+<p>분홍색은 화합물의 탄소, 금색은 포켓 잔기의 탄소입니다. 드래그로 회전하고 휠로 확대하세요.</p>
+</section></article></main>

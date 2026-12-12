@@ -52,6 +52,7 @@
         <p class="pref-mode"></p>
       </fieldset>
       <label class="pref-check"><input type="checkbox" name="auto_exit">대기열을 모두 처리하면 PocketDock 종료</label>
+      <label class="pref-check"><input type="checkbox" name="auto_report">완료 시 Excel과 오프라인 3D 보고서 저장</label>
       <div class="pref-actions"><output role="status"></output>
       <button class="primary" type="submit">설정 저장</button></div>
     </form>`;
@@ -90,6 +91,7 @@
       fields.cpu_percent.value = prefs.cpu_percent;
       for (const key of ["mode","start","end"]) fields[key].value = prefs[key];
       fields.auto_exit.checked = prefs.auto_exit;
+      fields.auto_report.checked = prefs.auto_report;
       mode();
       output.textContent = "";
       update();
@@ -107,7 +109,7 @@
         return;
       }
       const body = {...prefs, cpu_percent:Number(fields.cpu_percent.value),
-        mode:fields.mode.value, start:fields.start.value, end:fields.end.value, auto_exit:fields.auto_exit.checked};
+        mode:fields.mode.value, start:fields.start.value, end:fields.end.value, auto_exit:fields.auto_exit.checked, auto_report:fields.auto_report.checked};
       const res = await fetch("/api/settings", {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
       if (!res.ok) {
         const err = await res.json();

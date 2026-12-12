@@ -76,7 +76,7 @@ def prepare():
             label="계산 엔진",
         )
     run(VINA, "--version")
-    run(sys.executable, "-c", "import app, meeko.cli.mk_prepare_receptor")
+    run(sys.executable, "-c", "import app, meeko.cli.mk_prepare_receptor, websockets, win32job")
 
 
 def open_when_ready(server, stop, installing):
@@ -182,6 +182,8 @@ def main():
         opener.start()
         try:
             server.run()
+        except KeyboardInterrupt:
+            pass
         finally:
             stop.set()
             opener.join()

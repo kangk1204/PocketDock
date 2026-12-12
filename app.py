@@ -3,14 +3,11 @@ import json
 import re
 import sqlite3
 import time
-from statistics import median
 import uuid
-from evaluation_queue import EvaluationQueue
-from execution_settings import Preferences
-from execution_service import ExecutionService, read_job
 from contextlib import asynccontextmanager, closing
 from functools import lru_cache
 from pathlib import Path
+from statistics import median
 from tempfile import TemporaryDirectory
 from threading import BoundedSemaphore
 from typing import Literal
@@ -23,16 +20,21 @@ from pydantic import BaseModel, Field
 from rdkit import Chem
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from screening import read_candidate
-import projects
+import analysis_reports
 import library_api
 import library_runs
+import projects
+import repeat_api
 from catalog import DB, ROOT, connect
 from docking import JOBS, parse_sdf, parse_smiles, state, vina_percent
+from evaluation_queue import EvaluationQueue
+from execution_service import ExecutionService, read_job
+from execution_settings import Preferences
 from interactions import contact_report
 from pocket_review import review
 from pose_rmsd import first_pose_sdf, pose_dispersion
-from runtime_paths import VERSION, DATA, acquire
+from runtime_paths import DATA, VERSION, acquire
+from screening import read_candidate
 from structures import matches, model, site_geometry
 
 QUEUE_CAPACITY = 100
@@ -83,14 +85,14 @@ def invalid(request, error):
 
 
 @app.websocket("/api/tabs")
-async def tab_presence(ws: WebSocket):
+async def tab_presence(ws: WebSocket, registering: bool = False):
     if ws.headers.get("origin") != "http://" + ws.headers.get("host", ""):
         await ws.close(code=1008)
         return
-    await ws.accept()
     tab = uuid.uuid4()
-    service.connect_tab(tab)
+    service.connect_tab(tab, registering)
     try:
+        await ws.accept()
         while True:
             await ws.receive_text()
     except WebSocketDisconnect:
@@ -134,9 +136,13 @@ def cancel_many(batch: Cancellations):
     return {"cancelled": [t.hex for t in batch.tickets if service.cancel(t.hex)]}
 
 
+class QueueControl(BaseModel):
+    action: Literal["pause", "resume"]
+
+
 @app.post("/api/queue/control")
-def control(action: Literal["pause", "resume"]):
-    if action == "pause":
+def control(command: QueueControl):
+    if command.action == "pause":
         queue.pause()
     else:
         queue.resume()
@@ -171,7 +177,7 @@ def evaluations():
                     total = len(library_runs.members(req))
                     n = total if req["strategy"] == "full" else min(total, req["budget"])
                     done = db.execute("SELECT count(*) FROM outcomes WHERE job=?", (job,)).fetchone()[0]
-                    progress = dict(target=n, processed=done)
+                    progress = {"target": n, "processed": done}
                     key = (req["accession"], req.get("pocket"), req["padding"], req["exhaustiveness"], cpu)
                     if key not in history:
                         history[key] = library_runs.comparable_times(db, dict(req, cpu=cpu))
@@ -188,7 +194,10 @@ def evaluations():
                 progress = {}
                 stopping = (JOBS / job / "cancel").exists()
                 seconds = service.estimate_job(dict(req, cpu=cpu), started if running else 0)
-            if record["status"] not in ("running", "queued"):
+            if service.reporting == (kind, job):
+                record = {"step": "Excel과 3D 보고서 저장 중"}
+                seconds = None
+            elif record["status"] not in ("running", "queued"):
                 continue
             acc = req["accession"]
             row = catalog.execute("SELECT genes FROM proteins WHERE acc=?", (acc,)).fetchone()
@@ -515,6 +524,8 @@ def saved_view(job: uuid.UUID):
     pose = raw_pose.decode().replace("\r\n", "\n")
     if (info.get("pose_sha256") and info["pose_sha256"] != hashlib.sha256(raw_pose).hexdigest()):
         raise HTTPException(409, "저장한 포즈의 해시가 일치하지 않습니다.")
+    if info.get("input_sha256") and info["input_sha256"] != hashlib.sha256(job_file(job, "request.json").read_bytes()).hexdigest():
+        raise HTTPException(409, "저장된 리간드와 실행 입력이 일치하지 않습니다.")
     if (info["accession"] != req["accession"]
             or site["id"] != (req.get("pocket") or state_data.get("winner", {}).get("id"))
             or info["energies"] != state_data["energies"]
@@ -613,14 +624,21 @@ def project_page():
 
 
 app.include_router(projects.router)
+analysis_reports.register(app, service, saved_view)
 dispatch_panel, create_panel, recommend = library_api.register(app, queue, slots, service.panel)
+
+repeat_api.register(app, queue, Run, submit, create_panel, recommend)
 
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 
 
 if __name__ == "__main__":
     import os
+
     import uvicorn
 
     app.state.server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=int(os.getenv("PORT", "8078"))))
-    app.state.server.run()
+    try:
+        app.state.server.run()
+    except KeyboardInterrupt:
+        pass

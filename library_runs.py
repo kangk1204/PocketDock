@@ -215,9 +215,8 @@ def checked_pose(metrics, source, pose, cid, pocket):
     """Old views have no binding metadata. Check every available field."""
     if not pose or not pose.strip():
         raise ValueError("포즈 좌표가 없습니다.")
-    if source:
-        if source.get("cid", cid) != cid or source.get("pocket", pocket) != pocket:
-            raise ValueError("저장된 포즈의 화합물 또는 포켓이 다릅니다.")
+    if source and (source.get("cid", cid) != cid or source.get("pocket", pocket) != pocket):
+        raise ValueError("저장된 포즈의 화합물 또는 포켓이 다릅니다.")
     expected = (source or {}).get("pose_sha256") or metrics.get("pose_sha256")
     if expected and hashlib.sha256(pose.encode()).hexdigest() != expected:
         raise ValueError("저장된 포즈 해시가 다릅니다.")

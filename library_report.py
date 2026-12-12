@@ -101,20 +101,22 @@ def report_data(run, rows):
 
 
 def html_report(run, rows):
+    return standalone("report.html", report_data(run, rows), ["compound-facts.js", "library-pose.js", "report.js"])
+
+
+def standalone(filename, payload, sources):
     data = json.dumps(
-        report_data(run, rows),
+        payload,
         ensure_ascii=False,
         allow_nan=False,
         separators=(",", ":"),
     ).replace("<", r"\u003c")
-    template = (STATIC / "report.html").read_text().replace(
+    template = (STATIC / filename).read_text().replace(
         "</style>", (STATIC / "pose.css").read_text() + "\n</style>", 1
     )
     scripts = [
         VENDOR / "molstar.js",
-        STATIC / "compound-facts.js",
-        STATIC / "library-pose.js",
-        STATIC / "report.js",
+        *(STATIC / name for name in sources),
     ]
     tags = []
     for path in scripts:

@@ -2,7 +2,7 @@
 
 [한국어로 보기](README.ko.md) · [Projects and 3D images](docs/Results.md#projects-and-3d-images)
 
-PocketDock runs on your computer and shows how a small molecule might fit into a human protein. Explore one compound in 3D or compare a panel of compounds. Export panel results to Excel and an interactive HTML report that opens offline.
+PocketDock runs on your computer and shows how a small molecule might fit into a human protein. Explore one compound in 3D or compare a panel of compounds. Export results to Excel and an interactive HTML report that opens offline.
 
 ## Get started
 
@@ -18,6 +18,8 @@ cd PocketDock
 ```
 
 Open [PocketDock](http://127.0.0.1:8078/) and keep the terminal open. Next time, run only `./start.sh` from the PocketDock folder.
+
+Use **환경설정** (Settings) to adjust CPU allocation (50% by default). In normal mode, closing the last tab requests a pause after 30 seconds. Choose continuous or overnight mode to keep processing with the server open. Find Excel and offline 3D reports in **연구노트** (Research notes).
 
 ## Try the caffeine example
 

@@ -12,11 +12,19 @@ def check(root):
     sys.path.insert(0, str(root))
     with TemporaryDirectory() as data:
         os.environ["POCKETDOCK_DATA"] = data
+        import app
         import catalog
+        import evaluation_worker
+        from execution_settings import Preferences
         import screening
         import structures
 
-        for module in (catalog, screening, structures):
+        if Preferences().threads(8) != 4:
+            raise RuntimeError("Unexpected CPU default")
+        for asset in ("settings.js", "evaluation-queue.js", "workbench-report.html", "workbench-report.js"):
+            if not (root / "static" / asset).is_file():
+                raise RuntimeError(f"Missing {asset}")
+        for module in (app, evaluation_worker, catalog, screening, structures):
             if Path(module.__file__).resolve().parent != root:
                 raise RuntimeError(f"Unexpected module path: {module.__file__}")
         path = Path(data).resolve() / "cache" / "4nr8.cif"

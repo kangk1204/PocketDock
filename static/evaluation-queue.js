@@ -136,7 +136,7 @@ const evaluationQueue = (() => {
     const waiting = items.length - Number(!!active);
     const position = items.findIndex(x => x.id === current);
     const summary = tray.querySelector("summary");
-    const info = paused ? (active ? "중단 준비 중" : "일시 중단") : data.night_wait ? (active ? "야간 종료 준비 중" : "야간 시작 대기") : active ? "계산 중 1건" : "시작 준비 중";
+    const info = !items.length && !paused ? "대기 없음" : paused ? (active ? "중단 준비 중" : "일시 중단") : data.night_wait ? (active ? "야간 종료 준비 중" : "야간 시작 대기") : active ? "계산 중 1건" : "시작 준비 중";
     const mode = {normal:"일반", continuous:"연속 실행", night:"야간 " + preferences.start + "–" + preferences.end}[preferences.mode];
     summary.textContent = "실행 관리  ·  " + mode + "  ·  " + info + "  ·  대기 " + waiting + "건  ·  이번 세션 완료 " + data.completed + "건" +
       (position > 0 ? "  ·  내 앞에 " + position + "건" : "");
@@ -144,7 +144,7 @@ const evaluationQueue = (() => {
     if (!tools) {
       tools = element("div","eval-tools");
       tools.append(element("span","eval-stats"),
-        button("eval-toggle","",()=>command("control?action=" + (latest.paused ? "resume" : "pause"),{})),
+        button("eval-toggle","",()=>command("control",{action:latest.paused ? "resume" : "pause"})),
         button("eval-selected","",()=>cancel(latest.items.filter(x=>selected.has(x.ticket)))),
         button("eval-clear","",()=>cancel(latest.items.filter(x=>!x.running))));
       summary.after(tools);
@@ -217,7 +217,7 @@ const evaluationQueue = (() => {
       const parts = [];
       if (item.target) parts.push(item.running ? Math.floor(100 * item.processed / item.target) + "% · " + item.processed + "/" + item.target + "종" : item.target + "종");
       parts.push(item.seconds == null ? "예상 시간 확인 중" : duration(item.seconds) + (item.running ? " 남음" : ""));
-      if (item.running) parts.push(item.step);
+      if (item.running) parts.push(item.step + " · CPU " + item.cpu + "개");
       meta.textContent = [...parts, isCurrent ? "보고 있는 작업" : "보기 ›"].join(" · ");
       if (list.children[i] !== row) list.insertBefore(row,list.children[i] || null);
     }
@@ -239,7 +239,9 @@ const evaluationQueue = (() => {
         if (!res.ok) throw Error();
         const data = await res.json();
         if (stamp !== revision) return;
+        const wasActive = latest?.items.some(x=>x.running);
         latest = data;
+        if (wasActive && !data.items.some(x=>x.running)) document.dispatchEvent(new Event("queueidle"));
         const {items} = data;
         for (const key of selected) if (!items.some(x=>x.ticket===key && !x.running)) selected.delete(key);
         for (const tray of trays) render(tray, data);

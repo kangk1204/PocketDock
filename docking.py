@@ -257,6 +257,8 @@ def finish(folder, manifest, **summary):
         manifest["interactions"] = contact_report(folder)
     except (OSError, ValueError) as exc:
         manifest["interaction_error"] = str(exc)
+    if (folder / "request.json").is_file():
+        manifest["input_sha256"] = hashlib.sha256((folder / "request.json").read_bytes()).hexdigest()
     manifest["pose_sha256"] = hashlib.sha256((folder / "poses.pdbqt").read_bytes()).hexdigest()
     (folder / "result.json").write_text(
         json.dumps(manifest, indent=2, ensure_ascii=False)

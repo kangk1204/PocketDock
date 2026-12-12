@@ -1,4 +1,5 @@
 """One dispatcher. Only the selected job is started, never the entire backlog."""
+
 import logging
 import sqlite3
 import time
@@ -38,6 +39,7 @@ class EvaluationQueue:
         self.revision = uuid4().hex
         self.before = self.checkpoint = self.after = self.on_idle = self.tick = None
         self._armed = False
+        self.registrations = set()
 
     @contextmanager
     def db(self):
@@ -51,12 +53,15 @@ class EvaluationQueue:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS schedule(kind TEXT, job TEXT, ticket TEXT UNIQUE,
                     PRIMARY KEY(kind,job));
+                CREATE TABLE IF NOT EXISTS templates(id TEXT PRIMARY KEY, name TEXT UNIQUE, kind TEXT, request TEXT);
                 CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY, payload TEXT);
             """)
             row = db.execute("SELECT payload FROM settings WHERE id=1").fetchone()
             if row:
                 self.preferences = Preferences.model_validate_json(row[0])
-            entries = db.execute("SELECT kind,job,ticket FROM schedule ORDER BY rowid").fetchall()
+            entries = db.execute(
+                "SELECT kind,job,ticket FROM schedule ORDER BY rowid"
+            ).fetchall()
         self.paused = "복원된 대기열" if entries else ""
         return entries
 
@@ -64,8 +69,10 @@ class EvaluationQueue:
         if self._path:
             with self.db() as db:
                 db.execute("DELETE FROM schedule")
-                db.executemany("INSERT INTO schedule VALUES(?,?,?)",
-                               [(k, j, e.ticket) for (k, j), e in self._tasks.items()])
+                db.executemany(
+                    "INSERT INTO schedule VALUES(?,?,?)",
+                    [(k, j, e.ticket) for (k, j), e in self._tasks.items()],
+                )
         self._changed()
 
     def _changed(self):
@@ -76,8 +83,10 @@ class EvaluationQueue:
         with self.lock:
             if self._path:
                 with self.db() as db:
-                    db.execute("INSERT OR REPLACE INTO settings VALUES(1,?)",
-                               (prefs.model_dump_json(),))
+                    db.execute(
+                        "INSERT OR REPLACE INTO settings VALUES(1,?)",
+                        (prefs.model_dump_json(),),
+                    )
             self.preferences = prefs
             if not prefs.allowed():
                 self._checkpoint()
@@ -101,10 +110,14 @@ class EvaluationQueue:
     def start(self):
         with self.lock:
             if not self._thread:
-                self._thread = Thread(target=self._loop, name="evaluation-dispatch", daemon=True)
+                self._thread = Thread(
+                    target=self._loop, name="evaluation-dispatch", daemon=True
+                )
                 self._thread.start()
                 if self.tick:
-                    self._watcher = Thread(target=self._monitor, name="execution-policy", daemon=True)
+                    self._watcher = Thread(
+                        target=self._monitor, name="execution-policy", daemon=True
+                    )
                     self._watcher.start()
 
     def _monitor(self):
@@ -115,7 +128,9 @@ class EvaluationQueue:
                     self.tick()
                 except Exception:
                     log.exception("Unable to apply execution policy")
-                    self.paused = "중단 요청을 저장하지 못했습니다. 저장 공간을 확인하세요"
+                    self.paused = (
+                        "중단 요청을 저장하지 못했습니다. 저장 공간을 확인하세요"
+                    )
                 self._signal.wait(timeout=1)
 
     def submit(self, kind, job, fn, *args, restore=False):
@@ -125,6 +140,7 @@ class EvaluationQueue:
                 raise RuntimeError("Server closing or evaluation already scheduled")
             future = Future()
             self._tasks[key] = Entry(uuid4().hex, future, fn, args)
+
             def remove_cancelled(done):
                 if done.cancelled():
                     with self.lock:
@@ -154,12 +170,16 @@ class EvaluationQueue:
             with self.lock:
                 if self._closing and not (self._drain and self._tasks):
                     return
-                if self.tick:
+                if self.tick and not self.paused:
                     self.tick()
                 if not self._tasks or self.paused or not self.preferences.allowed():
-                    if not self._tasks and self._armed:
+                    if not self._tasks and self._armed and not self.registrations:
                         self._armed = False
-                        if self.on_idle and self.preferences.auto_exit and not self.paused:
+                        if (
+                            self.on_idle
+                            and self.preferences.auto_exit
+                            and not self.paused
+                        ):
                             self._closing = True
                             self.on_idle()
                             return
@@ -171,9 +191,12 @@ class EvaluationQueue:
                 try:
                     if self.before and not self.before(*key):
                         continue
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - record validation failures per job
                     error = exc
-                if not entry.future.set_running_or_notify_cancel():
+                if (
+                    not entry.future.running()
+                    and not entry.future.set_running_or_notify_cancel()
+                ):
                     del self._tasks[key]
                     self._persist()
                     continue
@@ -196,16 +219,6 @@ class EvaluationQueue:
                         # Return a globally paused panel to the front with a fresh ticket.
                         entry.ticket = uuid4().hex
                         entry.started = 0
-                        previous = entry.future
-                        entry.future = Future()
-                        def relay(done, target=previous):
-                            if done.cancelled():
-                                target.set_result(None)
-                            elif done.exception():
-                                target.set_exception(done.exception())
-                            else:
-                                target.set_result(None)
-                        entry.future.add_done_callback(relay)
                     else:
                         del self._tasks[key]
                         if error:
@@ -221,8 +234,11 @@ class EvaluationQueue:
 
     def snapshot(self):
         with self.lock:
-            return [(k, j, (k, j) == self.active, e.ticket)
-                    for (k, j), e in self._tasks.items() if not e.future.done()]
+            return [
+                (k, j, (k, j) == self.active, e.ticket)
+                for (k, j), e in self._tasks.items()
+                if not e.future.done()
+            ]
 
     def started(self, key):
         with self.lock:
@@ -237,10 +253,16 @@ class EvaluationQueue:
     def reorder(self, tickets, revision):
         with self.lock:
             mapping = {v.ticket: k for k, v in self._tasks.items() if k != self.active}
-            if revision != self.revision or len(mapping) != len(tickets) or set(tickets) != mapping.keys():
+            if (
+                revision != self.revision
+                or len(mapping) != len(tickets)
+                or set(tickets) != mapping.keys()
+            ):
                 return False
             previous = self._tasks
-            order = ([self.active] if self.active else []) + [mapping[t] for t in tickets]
+            order = ([self.active] if self.active else []) + [
+                mapping[t] for t in tickets
+            ]
             self._tasks = {key: previous[key] for key in order}
             try:
                 self._persist()
@@ -253,11 +275,22 @@ class EvaluationQueue:
         with self.lock:
             key = (kind, job)
             entry = self._tasks.get(key)
-            if not entry or key == self.active or (ticket is not None and entry.ticket != ticket):
+            if (
+                not entry
+                or key == self.active
+                or (ticket is not None and entry.ticket != ticket)
+            ):
                 return False
             del self._tasks[key]
-            self._persist()
-            return entry.future.cancel()
+            try:
+                self._persist()
+            finally:
+                # One completion future owns the slot across all pause cycles.
+                if entry.future.running():
+                    entry.future.set_result(None)
+                else:
+                    entry.future.cancel()
+            return True
 
     def shutdown(self, wait=True, *, drain=True):
         with self.lock:

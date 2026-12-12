@@ -61,6 +61,7 @@ def workbench(folder: Path):
 
 @router.get("")
 def records():
+    from analysis_reports import status as report_status
     with closing(connect()) as db:
         notes = {(k, j): json.loads(note) for k, j, note in db.execute("SELECT * FROM notes")}
     items = []
@@ -83,6 +84,8 @@ def records():
             except (OSError, ValueError, KeyError, TypeError):
                 skipped += 1
     for item in items:
+        if item["status"] == "complete" and not item.get("archive"):
+            item["report"] = report_status(item["kind"], item["id"])
         item.update(notes.get((item["kind"], item["id"]), Note().model_dump()))
     return dict(version=VERSION, skipped=skipped, items=sorted(items, key=lambda x: -x["date"]))
 

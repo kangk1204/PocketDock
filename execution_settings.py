@@ -1,4 +1,5 @@
 """Machine-local resource policy. Never infer past engine settings from current preferences."""
+
 import os
 import time
 from datetime import datetime, timedelta
@@ -65,6 +66,7 @@ def available():
 
 class Usage:
     """Sample process-tree CPU deltas, normalized to available logical processors."""
+
     def __init__(self):
         self.lock = Lock()
         self.last = None
@@ -93,8 +95,12 @@ class Usage:
                     continue
             usage = None
             if self.last is not None:
-                seconds = sum(max(0, t - self.times.get(key, t)) for key, t in current.items())
-                usage = min(100, round(100 * seconds / (now - self.last) / available(), 1))
+                seconds = sum(
+                    max(0, t - self.times.get(key, t)) for key, t in current.items()
+                )
+                usage = min(
+                    100, round(100 * seconds / (now - self.last) / available(), 1)
+                )
             self.last, self.times = now, current
-            self.value = dict(cpu=usage, memory_mb=round(memory / 1048576, 1))
+            self.value = {"cpu": usage, "memory_mb": round(memory / 1048576, 1)}
             return self.value

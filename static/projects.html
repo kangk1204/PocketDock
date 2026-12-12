@@ -3,6 +3,7 @@
 <title>연구노트 · PocketDock</title>
 <link rel="stylesheet" href="/static/style.css">
 <script defer src="/static/settings.js"></script>
+<script defer src="/static/evaluation-queue.js"></script>
 <style>
 main { padding-block:32px 60px }
 .intro {padding:28px 32px; background:linear-gradient(115deg,#103735,#226353);color:white;border-radius:18px}
@@ -28,12 +29,30 @@ form label {display:block;margin:12px 0}
 textarea {width:100%;min-height:100px}
 #notice {color:#7d421b} #count {color:var(--muted)} button{cursor:pointer}
 @media(max-width:640px){article,.intro {padding:18px}.filters>*{max-width:100%}.note-head a {margin-left:0}}
+.repeat-tools {display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.repeat-tools button,.repeat-tools a {color:#116b60;background:white;border:1px solid #c5dcd6;border-radius:9px;font:inherit;font-size:14px;padding:8px 12px;text-decoration:none;font-weight:650}
+.repeat-tools button:hover,.repeat-tools a:hover {background:#eef7f5}
+.repeat-tools a {background:#e3f5ee}
+.repeat-tools select {flex:1 1 215px;min-width:0;width:auto}
+#templates {margin:18px 0;padding:14px 18px}
+#repeat {width:min(530px,94vw);overflow-wrap:anywhere}
+#repeat textarea {min-height:88px;resize:vertical}
+#repeat ol {padding-left:22px;max-height:26vh;overflow:auto}
+#repeat li {padding:4px 0}
+#repeat a {color:#0a6a5c}
+#repeat .pref-heading button {font-size:26px}
+#repeat .repeat-tools {margin-top:12px}
+#repeatHint {white-space:pre-line}
+#repeat .warning {color:#9a451b}
 </style>
 <body><header><div class="navwrap"><a class="brand" href="/"><span class="logo">⬡</span>PocketDock</a>
 <nav aria-label="주 메뉴"><a class="tab" href="/">워크벤치</a><a class="tab" href="/library">라이브러리</a><a class="tab" href="/#history">실행 기록</a><a class="tab" href="/library#analysis">결과 분석</a><a class="tab current" aria-current="page" href="/projects">연구노트</a><a class="tab" href="/static/help.html">도움말</a></nav><span class="engine">AutoDock Vina <b>1.2.7</b></span></div></header>
 <main>
 <div class="intro"><h1>연구노트</h1>
 <p>워크벤치와 라이브러리에서 실행한 실험을 한곳에서 관리하세요.<br>실험 메모에 같은 프로젝트 이름을 저장하면 실험을 모아 볼 수 있습니다. 메모는 이 PC에만 저장됩니다.</p></div>
+<details class="eval-queue" open hidden><summary>실행 관리</summary><ol></ol><p></p></details>
+<div id="templates" class="card repeat-tools" hidden><label for="templateList">내 템플릿</label>
+<select id="templateList"></select><button id="useTemplate">템플릿으로 실행</button><button id="deleteTemplate">삭제</button></div>
 <div class="filters"><input type="search" id="search" aria-label="실행 검색" placeholder="표적, 구조, 실행 ID, 메모 검색">
 <select id="group" aria-label="프로젝트 선택"></select>
 <label><input id="starred" type="checkbox">즐겨찾기</label>
@@ -42,6 +61,7 @@ textarea {width:100%;min-height:100px}
 <template id="item"><article class="card">
 <div class="note-head"><span class="kind"></span><strong></strong><a>결과 열기 →</a></div>
 <div class="ligand"></div><div class="meta"></div>
+<div class="repeat-tools"></div>
 <details><summary>실험 메모</summary>
 <form><label>프로젝트 이름<input name="project" maxlength="100" list="names"></label>
 <label>실험 목적<input name="purpose" maxlength="300"></label>
@@ -49,4 +69,17 @@ textarea {width:100%;min-height:100px}
 <div class="run-id"></div><div class="controls"><label><input type="checkbox" name="favorite"> 즐겨찾기</label>
 <button class="primary">저장</button><output role="status"></output></div></form></details>
 </article></template><datalist id="names"></datalist></main>
+<dialog class="preferences" id="repeat" aria-labelledby="repeatHeading">
+<div class="pref-heading"><h2 id="repeatHeading">조건 복제</h2><button id="closeRepeat" aria-label="닫기">×</button></div>
+<p id="repeatHint"></p>
+<div id="changeTarget">
+<label for="targetList">표적 단백질</label>
+<textarea id="targetList" placeholder="예시  EGFR, BRD4, P01116"></textarea>
+<p>유전자명이나 UniProt ID를 쉼표 또는 줄바꿈으로 구분하세요. 중복은 한 번만 등록합니다.</p>
+<p id="sitePolicy"></p>
+</div>
+<ol id="resolved"></ol>
+<p id="repeatStatus" role="status"></p>
+<div class="pref-actions"><button class="primary" id="repeatSubmit">표적 확인</button></div>
+</dialog>
 <script src="/static/projects.js"></script></body></html>
