@@ -85,6 +85,7 @@ def result_workbook(run, rows):
         "ChEMBL 36 동일 InChIKey",
         "도킹 입력 SMILES", "대표 포즈 InChIKey", "대표 포즈 SMILES",
         "구조 검토 등급", "등급 내 순위", "확인 사항", "PAINS 간섭 경고", "수용해도 원본별 기록", "공급사 수용해도 출처 버전", "동일 포켓 순위", "제품 검토", "포즈 보관 범위",
+        "입력 중원자 수", "Vina LE", "동일 포켓 비교 수", "동일 포켓 평균", "동일 포켓 표준편차", "동일 포켓 상대 점수", "표준 필터 제외 사유",
     ]
     append_row(results, headers)
     comparisons = book.create_sheet("구조·포켓 비교")
@@ -194,6 +195,8 @@ def result_workbook(run, rows):
                 " · ".join(f"{o['sheet']} 행 {o['row']} = {o['water'] if o['water'] is not None else '미기재'}"
                            for o in offer.get("observations", [])) or "이전 릴리스 · 개별 원문 미보관",
                 r["water_version"], r["pocket_rank"], "구매 보류" if offer["review"] else "표준화 구조 일치", r["view_note"],
+                r["heavy_atoms"], r["vina_le"], r["site_n"], r["site_mean"], r["site_sd"], r["site_z"],
+                " / ".join(r["standard_exclusions"]),
             ],
         )
     comparisons.auto_filter.ref = comparisons.dimensions
@@ -298,6 +301,9 @@ def result_workbook(run, rows):
         ("지표", "해석"),
         ("동일 포켓 순위", "같은 포켓에서 통과한 대표 포즈의 점수 순서입니다. 격리 건은 제외합니다."),
         ("Vina", "도킹 예측 점수입니다. 서로 다른 구조·포켓의 순위를 실험 효능으로 해석하지 마세요."),
+        ("Vina LE", "대표 Vina 점수의 부호를 바꿔 입력 중원자 수로 나눈 값입니다. 작은 분자에 유리할 수 있습니다."),
+        ("동일 포켓 상대 점수", "같은 실행·구조·포켓에서 입력과 포즈가 일치한 통과 건만 사용합니다. (평균 − 대표 점수) ÷ 모집단 표준편차입니다. 표준편차가 0이면 비워 둡니다. 양수는 평균보다 낮은 Vina 점수를 뜻합니다."),
+        ("표준 필터 제외 사유", "느슨한 필터로 포함된 화합물이 같은 라이브러리 버전의 표준 필터에서 제외되는 이유입니다."),
         ("구매 보류", "공급 구조와 입력 구조가 다르거나 확인되지 않았습니다."),
         ("예측 물성", "logS는 예측 수용해도, QED는 약물 유사도, SA는 합성 난이도입니다."),
         ("독성 미평가", "시험 결과가 없으면 안전성을 판단할 수 없습니다."),

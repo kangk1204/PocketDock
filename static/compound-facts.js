@@ -11,10 +11,27 @@ function poseText(view, metrics) {
   ].join("\n");
 }
 
+function scoreContextText(r) {
+  const lines = [];
+  if (r.vina_le != null)
+    lines.push("Vina LE " + r.vina_le.toFixed(3) + " · −Vina 점수 ÷ 중원자 " + r.heavy_atoms + "개");
+  if (r.site_n != null) {
+    const group = "같은 구조·포켓에서 입력과 일치한 " + r.site_n + "종";
+    lines.push(r.site_z == null ? group + (r.site_n === 1 ? " · 비교 대상 없음" : " · 모두 같은 점수") :
+      group + " · 평균 " + r.site_mean.toFixed(2) + " kcal/mol" +
+      "\n상대 점수 " + (r.site_z > 0 ? "+" : "") + r.site_z.toFixed(2) +
+      " · 양수이면 평균보다 낮은 Vina 점수입니다.");
+  }
+  if (r.standard_exclusions?.length)
+    lines.push("표준 필터에서 제외되는 이유 · " + r.standard_exclusions.join(", "));
+  return lines;
+}
+
 function auditText(r) {
   const grade = r.tier === "quarantined" ? "격리 · 순위 제외" : r.tier === "review" ? "검토 필요" : r.pose_key ? "입력·포즈 일치" : "입력 검토";
   return [grade,
     ...(r.pocket_rank ? ["동일 포켓 " + r.pocket_rank + "위"] : []),
+    ...scoreContextText(r),
     ...r.warnings, r.interference == null ? "PAINS 미검토" :
       r.interference.length ? "PAINS 간섭 경고 · " + r.interference.join(", ") : "PAINS 경고 없음",
   ].join("\n");

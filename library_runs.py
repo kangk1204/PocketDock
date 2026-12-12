@@ -13,7 +13,7 @@ from contextlib import closing, contextmanager
 from functools import lru_cache
 from importlib.metadata import version as package_version
 from pathlib import Path
-from statistics import fmean
+from statistics import fmean, pstdev
 from tempfile import TemporaryDirectory
 
 from rdkit import Chem
@@ -669,9 +669,43 @@ def quarantine():
     return snapshot(path.read_text().strip()).get("quarantine", {}) if path.exists() else {}
 
 
+@lru_cache(maxsize=10000)
+def heavy_atom_count(smiles):
+    mol = Chem.MolFromSmiles(smiles)
+    return (mol.GetNumHeavyAtoms() or None) if mol is not None else None
+
+
+def score_context(rows):
+    """Compare representative scores within this run before pagination or filtering."""
+    groups = {}
+    for row in rows:
+        row.update(heavy_atoms=heavy_atom_count(row["input_smiles"]), vina_le=None,
+                   site_n=None, site_mean=None, site_sd=None, site_z=None)
+        energy = row["energy"]
+        if (row.get("status") != "accepted" or row["tier"] != "matched"
+                or energy is None or not math.isfinite(energy)):
+            continue
+        if row["heavy_atoms"]:
+            row["vina_le"] = round(-energy / row["heavy_atoms"], 3)
+        if row["result_structure"] and row["result_pocket"]:
+            key = (row["result_structure"].upper(), row["result_pocket"])
+            groups.setdefault(key, []).append(row)
+    for group in groups.values():
+        scores = [row["energy"] for row in group]
+        mean, sd = fmean(scores), pstdev(scores)
+        for row in group:
+            row.update(site_n=len(group), site_mean=round(mean, 4), site_sd=round(sd, 4),
+                       site_z=round((mean - row["energy"]) / sd, 3) if sd else None)
+
+
 def result_rows(job):
     req = json.loads(getjob(job)["request"])
     items = {r["id"]: r for r in members(req)}
+    # Use the original panel's frozen exclusion reasons, never the current catalog.
+    standard = {}
+    if req.get("profile") == "loose":
+        standard = {item["id"]: reasons for item, reasons in
+                    panel(req["version"], req["category"], "standard")[1]}
     version = req["version"]
     reference = property_reference(version)
     supplement = compound_index(reference) if reference and reference != version else {}
@@ -749,6 +783,7 @@ def result_rows(job):
             view_note="대표 포즈만 저장됨" if site.get("compared", 0) > 1 and not site.get("candidates") else "",
             products=offers, pocket_rank=pockets[pocket] if pocket and rank else None,
             stereo=stereo, tier=tier, tier_rank=rank, warnings=flags,
+            standard_exclusions=standard.get(r["id"], []),
             input_smiles=r["smiles"], pose_key=key, pose_smiles=smiles,
             interference=r.get("interference"), fixed=fixed,
             name=r["name"],
@@ -765,6 +800,7 @@ def result_rows(job):
             pharm_bits=annotated.get("pharm_bits"),
             property_version=version if annotated is r else reference,
         )
+    score_context(results)
     return results
 
 
@@ -808,6 +844,7 @@ def csv_result(job):
             "chembl36_exact_key",
             "input_smiles", "pose_inchikey", "pose_smiles", "structure_tier",
             "tier_rank", "warnings", "PAINS", "water_observations", "water_release", "pocket_rank", "product_review", "view_note",
+            "heavy_atoms", "vina_le", "site_n", "site_mean", "site_sd", "site_z", "standard_exclusions",
         ]
     )
     fixed_pocket = json.loads(getjob(job)["request"]).get("pocket")
@@ -857,6 +894,8 @@ def csv_result(job):
                 r["input_smiles"], r["pose_key"], r["pose_smiles"], r["tier"],
                 r["tier_rank"], " / ".join(r["warnings"]), json.dumps(r["interference"]),
                 json.dumps(offer.get("observations"), ensure_ascii=False), r["water_version"], r["pocket_rank"], offer["review"], r["view_note"],
+                r["heavy_atoms"], r["vina_le"], r["site_n"], r["site_mean"], r["site_sd"], r["site_z"],
+                " / ".join(r["standard_exclusions"]),
             ]
         )
     return "\ufeff" + out.getvalue()

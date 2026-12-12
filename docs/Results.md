@@ -23,3 +23,11 @@ The table keeps the score for the representative pose. When you change **구조 
 - **Vina (kcal/mol)** estimates how favorable a pose is. Compare scores only within the same protein structure and pocket under the same settings. A lower score is more favorable in the model. Experimental binding and activity require separate measurements.
 - **Pose RMSD (Å)** describes how much the predicted poses differ from one another. A small value alone cannot establish agreement with an experimental structure.
 - **미기록** means the value was not saved. **미탐색** means the compound was not evaluated. Neither means zero.
+
+## Comparing representative poses
+
+**Vina LE** divides the negative of the Vina score by the number of heavy atoms in the docking input. Small compounds can score well by this measure. Read it alongside the original score.
+
+**동일 포켓 상대 점수** shows how far the score falls below the group mean, in population standard deviations. A positive value means a lower Vina score. The group includes matching, accepted representative poses from the same run, structure and pocket before display filters. Check the group size. Identical scores or a single result leave this value blank. The value can change during a run.
+
+**표준 필터 제외 사유** lists the standard filters a compound in a loose panel would fail in the same library release. These annotations leave the original ranking unchanged.

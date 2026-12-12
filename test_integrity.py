@@ -103,6 +103,23 @@ class IntegrityTests(TestCase):
         scores["0"] = float("nan")
         self.assertIsNone(replay(rows, scores))
 
+    def test_score_context_separates_sites_and_ignores_unverified_poses(self):
+        base = dict(input_smiles="CCO", status="accepted", tier="matched",
+                    result_structure="1abc", result_pocket=1, energy=-6)
+        rows = [base.copy(), dict(base, energy=-3, result_structure="1ABC"),
+                dict(base, result_pocket=2), dict(base, result_structure="2abc"),
+                dict(base, tier="review"), dict(base, tier="quarantined"),
+                dict(base, status="unsearched", energy=None),
+                dict(base, result_pocket=2)]
+        runs.score_context(rows)
+        self.assertEqual([r["site_z"] for r in rows], [1, -1] + [None] * 6)
+        self.assertEqual([r["site_n"] for r in rows], [2, 2, 2, 1, None, None, None, 2])
+        self.assertEqual(rows[0]["site_mean"], -4.5)
+        self.assertEqual(rows[0]["site_sd"], 1.5)
+        self.assertEqual(rows[0]["vina_le"], 2)
+        self.assertEqual(rows[0]["heavy_atoms"], 3)
+        self.assertTrue(all(r["vina_le"] is None for r in rows[4:7]))
+
     def test_fixed_annotation_exports_and_rank(self):
         req = {
             "version": "old",
@@ -110,7 +127,7 @@ class IntegrityTests(TestCase):
             "pocket": 42,
             "strategy": "full",
             "category": "drug",
-            "profile": "standard",
+            "profile": "loose",
             "exhaustiveness": 4,
             "smart": True,
         }
@@ -153,6 +170,7 @@ class IntegrityTests(TestCase):
         with (
             patch.object(runs, "getjob", return_value=run),
             patch.object(runs, "members", return_value=members),
+            patch.object(runs, "panel", return_value=([], [(members[0], ["예측 수용해도"])], {})) as standard,
             patch.object(runs, "done_rows", return_value=saved),
             patch.object(runs, "property_reference", return_value=None),
             patch.object(runs, "compound_index", return_value={}),
@@ -168,6 +186,8 @@ class IntegrityTests(TestCase):
             ),
         ):
             rows = runs.result_rows("example")
+        standard.assert_called_once_with("old", "drug", "standard")
+        self.assertEqual(rows[0]["standard_exclusions"], ["예측 수용해도"])
         self.assertEqual([r["tier_rank"] for r in rows], [1, None, 1, 2, None])
         self.assertEqual(
             [r["tier"] for r in rows], ["matched", "quarantined", "review", "matched", "unscored"]
@@ -191,6 +211,10 @@ class IntegrityTests(TestCase):
                 self.assertEqual(x["구조 검토 등급"], "격리 · 순위 제외")
                 self.assertEqual(csv_row["tier_rank"], "")
             self.assertEqual(x["화합물 ID"], r["cid"])
+            self.assertEqual(x["Vina LE"], r["vina_le"])
+            self.assertEqual(x["동일 포켓 상대 점수"], r["site_z"])
+            self.assertEqual(csv_row["standard_exclusions"], x["표준 필터 제외 사유"] or "")
+            self.assertEqual(csv_row["site_z"], "" if r["site_z"] is None else str(r["site_z"]))
             self.assertEqual(x["대표 구조"], "1XKK")
             self.assertEqual(x["포켓 방법"], csv_row["representative_method"])
             self.assertEqual(x["PAINS 간섭 경고"], "alert")

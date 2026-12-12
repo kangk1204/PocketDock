@@ -688,7 +688,7 @@ function inspectResult(r, redraw = true) {
     setText("resultTox", toxText(r));
     setText("resultStereo", stereoText(r));
     setText("resultAudit", auditText(r));
-    $("resultAudit").classList.toggle("needs-review", r.warnings.length > 0 || !!r.interference?.length);
+    $("resultAudit").classList.toggle("needs-review", r.warnings.length > 0 || !!r.interference?.length || !!r.standard_exclusions?.length);
     setText("resultIdentity", identityText(r));
     $("resultStereo").classList.toggle("needs-review", !!r.stereo?.unassigned);
     setText("resultReason", [labels[r.status], r.stage, r.detail, r.view_note].filter(Boolean).join(" · "));

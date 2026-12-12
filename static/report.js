@@ -122,7 +122,7 @@
         [o.name, o.vendor, o.sku, o.checked, o.smiles, ...(o.source_sheets || [])].filter(Boolean).join(" · "), o.review);
     }
     fact("구조 군집 · 파마코포어 군집", r.group + " · " + (r.pharm_group ?? "미지정"));
-    fact("대표 포즈 · 구조 검토", auditText(r), r.warnings.length > 0 || !!r.interference?.length);
+    fact("대표 포즈 · 구조 검토", auditText(r), r.warnings.length > 0 || !!r.interference?.length || !!r.standard_exclusions?.length);
     fact("입력과 대표 포즈", identityText(r));
     if (r.offer.observations?.length) fact("공급사 수용해도 (mM)",
       r.offer.observations.map(o => o.sheet + " 행 " + o.row + " · " + (o.water ?? "미기재")).join("\n"));

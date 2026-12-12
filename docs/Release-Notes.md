@@ -25,6 +25,14 @@ Windows 11 x64용입니다. 설치 파일에 전자서명이 없으며 Windows�
 
 Unsigned Windows x64 self-extracting test build. Windows runtime verification is pending. Follow your institution's software policy and check the SHA-256 digest before use. Extract the ZIP, read QuickStart-EN.pdf and enter Y in the setup window. Start PocketDock RC from the desktop or open PocketDock.cmd in the installation directory. Back up %LOCALAPPDATA%\PocketDock\data after stopping the server. Removing the application directory and shortcut retains user data. The offline example is supplied separately. Compare scores within the same structure and pocket.
 
+## 대표 포즈 비교
+
+**Vina LE**는 Vina 점수의 부호를 바꿔 중원자 수로 나눈 값입니다. 작은 분자에 유리할 수 있으니 원래 점수와 함께 확인하세요.
+
+**동일 포켓 상대 점수**가 양수이면 해당 화합물의 Vina 점수가 평균보다 낮습니다. 같은 실행에서 구조와 포켓이 같고 입력과 포즈가 일치한 화합물끼리 비교합니다. 한 종뿐이거나 모두 같은 점수라면 상대 점수는 비워 둡니다.
+
+느슨한 필터를 선택했다면 **표준 필터 제외 사유**에서 당시 표준 기준에 맞지 않은 항목을 확인할 수 있습니다.
+
 ## 3D 포즈 보기
 
 표에서 화합물을 선택한 뒤 **리간드 중심**과 **전체 구조**로 위치를 비교하세요. 단백질과 잔기를 개별적으로 숨기거나 **표면**에서 선택한 포켓 잔기의 윤곽을 볼 수 있습니다. **크게 보기**는 Esc로 닫습니다.

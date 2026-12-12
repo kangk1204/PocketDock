@@ -1,7 +1,7 @@
 [Setup]
 AppId=PocketDock.Research
 AppName=PocketDock
-AppVersion=0.3.0-rc.4
+AppVersion=0.3.0-rc.5
 AppPublisher=PocketDock
 DefaultDirName={localappdata}\Programs\PocketDock
 PrivilegesRequired=lowest
