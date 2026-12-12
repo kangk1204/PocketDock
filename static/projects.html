@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>프로젝트 · PocketDock</title>
+<title>연구노트 · PocketDock</title>
 <link rel="stylesheet" href="/static/style.css">
 <style>
 main { padding-block:32px 60px }
@@ -29,10 +29,10 @@ textarea {width:100%;min-height:100px}
 @media(max-width:640px){article,.intro {padding:18px}.filters>*{max-width:100%}.note-head a {margin-left:0}}
 </style>
 <body><header><div class="navwrap"><a class="brand" href="/"><span class="logo">⬡</span>PocketDock</a>
-<nav aria-label="주 메뉴"><a class="tab" href="/">워크벤치</a><a class="tab" href="/library">라이브러리</a><a class="tab" href="/#history">실행 기록</a><a class="tab" href="/library#analysis">결과 분석</a><a class="tab current" aria-current="page" href="/projects">프로젝트</a><a class="tab" href="/static/help.html">도움말</a></nav><span class="engine">AutoDock Vina <b>1.2.7</b></span></div></header>
+<nav aria-label="주 메뉴"><a class="tab" href="/">워크벤치</a><a class="tab" href="/library">라이브러리</a><a class="tab" href="/#history">실행 기록</a><a class="tab" href="/library#analysis">결과 분석</a><a class="tab current" aria-current="page" href="/projects">연구노트</a><a class="tab" href="/static/help.html">도움말</a></nav><span class="engine">AutoDock Vina <b>1.2.7</b></span></div></header>
 <main>
-<div class="intro"><h1>프로젝트</h1>
-<p>워크벤치와 라이브러리에서 실행한 실험을 한곳에서 관리하세요.<br>연구 노트에 같은 프로젝트 이름을 저장하면 실험을 모아 볼 수 있습니다. 메모는 이 PC에만 저장됩니다.</p></div>
+<div class="intro"><h1>연구노트</h1>
+<p>워크벤치와 라이브러리에서 실행한 실험을 한곳에서 관리하세요.<br>실험 메모에 같은 프로젝트 이름을 저장하면 실험을 모아 볼 수 있습니다. 메모는 이 PC에만 저장됩니다.</p></div>
 <div class="filters"><input type="search" id="search" aria-label="실행 검색" placeholder="표적, 구조, 실행 ID, 메모 검색">
 <select id="group" aria-label="프로젝트 선택"></select>
 <label><input id="starred" type="checkbox">즐겨찾기</label>
@@ -41,7 +41,7 @@ textarea {width:100%;min-height:100px}
 <template id="item"><article class="card">
 <div class="note-head"><span class="kind"></span><strong></strong><a>결과 열기 →</a></div>
 <div class="ligand"></div><div class="meta"></div>
-<details><summary>연구 노트</summary>
+<details><summary>실험 메모</summary>
 <form><label>프로젝트 이름<input name="project" maxlength="100" list="names"></label>
 <label>실험 목적<input name="purpose" maxlength="300"></label>
 <label>메모<textarea name="memo" maxlength="5000"></textarea></label>

@@ -1,6 +1,6 @@
 # PocketDock
 
-[English](README.md) · [프로젝트와 3D 이미지](docs/Reference-KO.md#프로젝트와-3d-이미지)
+[English](README.md) · [연구노트와 3D 이미지](docs/Reference-KO.md#연구노트와-3d-이미지)
 
 PocketDock은 화합물이 사람 단백질에 어떤 자세로 결합할지 예측하는 프로그램입니다. 내 컴퓨터에서 화합물 한 종을 3D로 살펴보거나 여러 화합물을 비교할 수 있습니다. 여러 화합물의 결과는 Excel과 오프라인에서 열리는 HTML 보고서로 저장할 수 있습니다.
 

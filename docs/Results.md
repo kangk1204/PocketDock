@@ -34,7 +34,7 @@ The table keeps the score for the representative pose. When you change **구조 
 
 ## Projects and 3D images
 
-Open **프로젝트** to search both workbench and library runs. Expand **연구 노트**, enter your project and notes, then press **저장**. The text export includes saved notes for the visible runs. Notes stay separate from the Excel and HTML reports.
+Open **연구노트** to search both workbench and library runs. Expand **실험 메모**, enter your project and notes, then press **저장**. The text export includes saved notes for the visible runs. Notes stay separate from the Excel and HTML reports.
 
 In the library viewer or offline HTML report, open **측정 · 시점 · 이미지 저장**. Use **거리 측정** and click two atom centers. The distance in Å comes from the displayed model. Save and restore a view within the same pose, or export a PNG up to 2,400 pixels on the long side.
 
