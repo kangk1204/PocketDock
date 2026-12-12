@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("POCKETDOCK_DATA", ROOT / "data")).resolve()
 VINA = ROOT / "tools" / ("vina.exe" if os.name == "nt" else "vina")
-VERSION = "0.3.0-rc.16"
+VERSION = "0.3.0-rc.17"
 
 if os.name != "nt":
     import fcntl

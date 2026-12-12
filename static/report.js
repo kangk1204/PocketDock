@@ -3,7 +3,7 @@
   const get = id => document.getElementById(id);
   const data = JSON.parse(get("data").textContent);
   const { request, rows, states } = data;
-  const status = { complete: "완료", running: "진행 중", paused: "일시 중단", queued: "대기", failed: "실패" };
+  const status = { complete: "완료", running: "진행 중", paused: "일시 중단", cancelled: "대기 취소", queued: "대기", failed: "실패" };
   const strategy = { full: "전수 도킹", diverse: "다양성 표본", hierarchy: "계층 탐색" };
   const site = request.recommendation ? "지능형 · " + smartSiteName(request.recommendation) : request.pocket ? "공통 포켓 #" + request.pocket : "여러 구조·포켓 자동 비교";
   const timestamp = new Date(data.exported).toLocaleString("ko-KR", { timeZoneName: "short" });

@@ -31,11 +31,13 @@ class SubmissionTests(TestCase):
             self.assertTrue(started.wait(2))
             panel = queue.submit("library", "panel", order.append, "cancelled")
             queue.submit("workbench", "second", order.append, "second")
-            self.assertFalse(queue.cancel_waiting("workbench", "first"))
-            self.assertTrue(queue.cancel_waiting("library", "panel"))
+            old_ticket = queue.ticket("library", "panel")
+            self.assertFalse(queue.cancel_waiting("workbench", "first", queue.ticket("workbench", "first")))
+            self.assertTrue(queue.cancel_waiting("library", "panel", old_ticket))
             self.assertTrue(panel.cancelled())
             queue.submit("library", "panel", order.append, "resumed")
-            self.assertEqual(queue.snapshot(), [
+            self.assertFalse(queue.cancel_waiting("library", "panel", old_ticket))
+            self.assertEqual([item[:3] for item in queue.snapshot()], [
                 ("workbench", "first", True),
                 ("workbench", "second", False),
                 ("library", "panel", False),
@@ -45,6 +47,55 @@ class SubmissionTests(TestCase):
             queue.shutdown()
         self.assertEqual(order, ["first", "second", "resumed"])
         self.assertEqual(queue.snapshot(), [])
+
+    def test_cancel_only_waiting_and_reuse_all_five_slots(self):
+        from threading import Event
+        from uuid import UUID
+
+        queue = app.EvaluationQueue()
+        gate, started = Event(), Event()
+        executed = []
+
+        def worker(folder, mode):
+            executed.append(folder.name)
+            started.set()
+            gate.wait(5)
+
+        def submit():
+            req = app.Run(request_id=uuid4(), accession="P00533", mode="auto",
+                          format="smiles", ligand="CCO")
+            app.submit(req)
+            return req.request_id
+
+        with (
+            TemporaryDirectory() as tmp,
+            patch.multiple(app, JOBS=Path(tmp), queue=queue, slots=BoundedSemaphore(6), pending={}),
+            patch.object(app, "worker", worker),
+            patch.object(app, "coverage", return_value={"pockets": 1}),
+        ):
+            try:
+                active = submit()
+                self.assertTrue(started.wait(2))
+                waiting = [submit() for _ in range(5)]
+                with self.assertRaises(HTTPException) as conflict:
+                    app.cancel(active, UUID(queue.ticket("workbench", active.hex)))
+                self.assertEqual(conflict.exception.status_code, 409)
+                self.assertFalse((Path(tmp) / active.hex / "cancel").exists())
+                tickets = [UUID(queue.ticket("workbench", job.hex)) for job in waiting]
+                with ThreadPoolExecutor(max_workers=5) as pool:
+                    list(pool.map(app.cancel, waiting, tickets))
+                for job in waiting:
+                    self.assertEqual(app.status(job)["status"], "cancelled")
+                with self.assertRaises(HTTPException):
+                    app.cancel(waiting[0], tickets[0])
+                new_jobs = [submit() for _ in range(5)]
+                with self.assertRaises(HTTPException) as full:
+                    submit()
+                self.assertEqual(full.exception.status_code, 429)
+            finally:
+                gate.set()
+                queue.shutdown()
+            self.assertEqual(executed, [active.hex] + [j.hex for j in new_jobs])
 
     def test_manual_queue_cancellation_releases_the_slot(self):
         req = app.Run(request_id=uuid4(), accession="P00533", pocket=1,

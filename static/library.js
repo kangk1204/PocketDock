@@ -16,7 +16,7 @@ const link = (text, url) => {
 const labels = {
   queued: "대기",
   running: "계산 중",
-  paused: "중단됨",
+  paused: "중단됨", cancelled: "대기 취소",
   failed: "실패",
   complete: "완료",
   accepted: "통과",
@@ -861,7 +861,7 @@ let pauseInFlight = null;
 const dialog = $("batchDialog");
 const progressLabels = {
   submitting: "실행 요청 중", loading: "실행 상태 확인 중", queued: "실행 대기 중",
-  running: "패널 도킹 진행 중", complete: "패널 도킹 완료", paused: "일시 중단됨",
+  running: "패널 도킹 진행 중", complete: "패널 도킹 완료", paused: "일시 중단됨", cancelled: "대기 취소됨",
   failed: "도킹 실행 실패", rejected: "작업 접수 실패", missing: "실행을 찾을 수 없음",
 };
 function setText(id, value) {
@@ -997,17 +997,19 @@ function closePausePrompt(focusId) {
 }
 function renderRunControls() {
   const s = displayedRun;
-  setText("pauseExplanation", s.status === "queued"
-    ? "대기열에서 이 작업을 뺍니다. 재개하면 대기열 맨 뒤에 추가됩니다."
-    : "계산 중인 화합물이 있으면 마친 뒤 멈춥니다. 완료된 결과는 저장되며, 재개하면 남은 화합물부터 계산합니다.");
+  if (s.status === "queued") closePausePrompt();
   const canPause = ["queued", "running"].includes(s.status) && !panelFinalizing(s);
   const sending = !!job && pauseInFlight === job;
   for (const id of ["pauseBatch", "bannerPause"]) {
     $(id).hidden = !canPause;
     updatePauseButton(id, s.stop, sending);
+    if (s.status === "queued" && !s.stop) {
+      setText(id, "대기 취소");
+      $(id).disabled = !s.ticket;
+    }
   }
   for (const id of ["resumeBatch", "bannerResume"]) {
-    $(id).hidden = !["paused", "failed"].includes(s.status);
+    $(id).hidden = !["paused", "failed", "cancelled"].includes(s.status);
     setText(id, version && s.request?.version && s.request.version !== version ? "기존 패널로 재개" : "도킹 재개");
     $(id).disabled = submitting;
   }
@@ -1413,6 +1415,10 @@ $("refreshHistory").onclick = () => { singleHistory().catch(error); loadHistory(
 $("libHistory").onchange = () => selectRun($("libHistory").value);
 function askToPause() {
   if (!job || $("pauseBatch").hidden || $("pauseBatch").disabled) return;
+  if (displayedRun.status === "queued") {
+    evaluationQueue.cancel([{kind:"library", id:job, ticket:displayedRun.ticket, acc:displayedRun.request.accession}]);
+    return;
+  }
   openMonitor();
   $("pauseConfirm").hidden = false;
   $("pauseBatch").setAttribute("aria-expanded", "true");
@@ -1661,3 +1667,8 @@ $("analysisTab").onclick = event => {
 };
 loadCatalog().catch(error);
 loadHistory().catch(error);
+
+document.addEventListener("queuechange", ({detail}) => {
+  if (job && detail.some(x => x.kind === "library" && x.id === job)) poll();
+  loadHistory().catch(error);
+});

@@ -493,12 +493,21 @@ def register(app, queue, slots):
     @router.get("/runs/{job}")
     def load(job: uuid.UUID):
         require(job)
-        return runs.summary(job.hex)
+        ticket = queue.ticket("library", job.hex)
+        result = runs.summary(job.hex)
+        if result["status"] == "queued":
+            result["ticket"] = ticket
+        return result
 
     @router.post("/runs/{job}/pause")
-    def pause(job: uuid.UUID):
+    def pause(job: uuid.UUID, ticket: uuid.UUID | None = None):
         with lock:
             require(job)
+            if ticket is not None:
+                if not queue.cancel_waiting("library", job.hex, ticket.hex):
+                    raise HTTPException(409, "작업 상태가 바뀌어 대기 취소를 적용하지 않았습니다.")
+                runs.transition(job.hex, "cancelled", "대기 취소됨 · 다시 등록 가능")
+                return {"ok": True}
             if queue.cancel_waiting("library", job.hex):
                 runs.transition(job.hex, "paused", "대기열에서 제외 · 재개 가능")
                 return {"ok": True}
@@ -515,7 +524,7 @@ def register(app, queue, slots):
             prev = require(job)
             if prev["status"] in ("running", "queued"):
                 return {"id": job.hex}
-            if prev["status"] not in ("paused", "failed"):
+            if prev["status"] not in ("paused", "failed", "cancelled"):
                 raise HTTPException(409, "재개할 작업이 없습니다.")
             with runs.database() as db:
                 db.execute(

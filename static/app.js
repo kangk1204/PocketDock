@@ -71,7 +71,7 @@ const jobLabels = {
   running: "계산 진행 중",
   complete: "계산 완료",
   failed: "실행 실패",
-  cancelled: "비교 중단",
+  cancelled: "취소됨",
   no_match: "추천할 후보 없음",
 };
 function elapsedTime() {
@@ -194,7 +194,8 @@ function showProgress(job, record) {
     ? "대기 중인 작업을 취소할까요?"
     : "비교를 중단할까요? 이미 계산 중인 후보는 마친 뒤 중단합니다.";
   $("stopJob").hidden = !canStop || cancelState === "confirm";
-  $("stopJob").disabled = stopping || cancelState === "sending";
+  $("stopJob").dataset.ticket = job.status === "queued" ? job.ticket || "" : "";
+  $("stopJob").disabled = stopping || cancelState === "sending" || (job.status === "queued" && !job.ticket);
   $("stopJob").textContent = stopping
     ? "중단 요청됨"
     : cancelState === "sending"
@@ -235,6 +236,11 @@ $("openResult").onclick = () => {
   }
 };
 $("stopJob").onclick = () => {
+  const ticket = $("stopJob").dataset.ticket;
+  if (ticket) {
+    evaluationQueue.cancel([{kind:"workbench", id:runId, ticket, acc:records.find(r => r.id === runId)?.acc || "워크벤치"}]);
+    return;
+  }
   cancelState = "confirm";
   $("stopNote").hidden = true;
   $("stopJob").hidden = true;
@@ -1414,3 +1420,14 @@ $("launch").onclick = async () => {
   if (recent && !pending && !runId && !submitting && !busy)
     await observe(recent.id);
 })();
+
+document.addEventListener("queuechange", ({detail}) => {
+  for (const item of detail) {
+    if (!item.cancelled || item.kind !== "workbench") continue;
+    const record = records.find(r => r.id === item.id);
+    if (record) record.status = "cancelled";
+    const badge = $("historyList").querySelector('[data-job="' + item.id + '"]');
+    if (badge) badge.textContent = jobLabels.cancelled;
+  }
+  if (busy && runId && detail.some(x => x.kind === "workbench" && x.id === runId)) observe(runId);
+});

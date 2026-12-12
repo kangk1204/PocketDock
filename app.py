@@ -81,7 +81,7 @@ def invalid(request, error):
 @app.get("/api/queue")
 def evaluations():
     items = []
-    for kind, job, running in queue.snapshot():
+    for kind, job, running, ticket in queue.snapshot():
         if kind == "library":
             with library_runs.database() as db:
                 db.execute("BEGIN")
@@ -101,7 +101,7 @@ def evaluations():
         if record["status"] not in ("running", "queued"):
             continue
         acc = req["accession"]
-        items.append(dict(kind=kind, id=job, acc=acc, detail=detail, running=running,
+        items.append(dict(kind=kind, id=job, ticket=ticket, acc=acc, detail=detail, running=running or record["status"] == "running",
                           stopping=stopping, step=record["step"], **progress))
     if items:
         with closing(connect()) as db:
@@ -354,6 +354,8 @@ def status(job: uuid.UUID):
     data["ligand_label"] = projects.ligand_label(request_data)
     if data["status"] in ("running", "queued"):
         data["cancel_requested"] = (JOBS / job.hex / "cancel").exists()
+    if data["status"] == "queued":
+        data["ticket"] = queue.ticket("workbench", job.hex)
     if data["status"] == "queued" and (library_runs.RUNS / "runs.sqlite").is_file():
         with library_runs.database() as db:
             if db.execute("SELECT 1 FROM runs WHERE status='running' LIMIT 1").fetchone():
@@ -386,9 +388,14 @@ def coverage(accession: str):
 
 
 @app.post("/api/jobs/{job}/cancel")
-def cancel(job: uuid.UUID):
+def cancel(job: uuid.UUID, ticket: uuid.UUID | None = None):
     req = json.loads(job_file(job, "request.json").read_text())
     with jobs_lock:
+        if ticket is not None:
+            if not queue.cancel_waiting("workbench", job.hex, ticket.hex):
+                raise HTTPException(409, "작업 상태가 바뀌어 대기 취소를 적용하지 않았습니다.")
+            state(JOBS / job.hex, "cancelled", "대기 취소됨")
+            return {"requested": True}
         if req.get("mode", "manual") == "manual":
             task = pending.get(job.hex)
             if task and task.cancel():
