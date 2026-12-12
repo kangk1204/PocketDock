@@ -12,7 +12,7 @@ Windows 11 x64용 0.3.0-rc.15는 검증 중입니다. Windows에서의 설치 �
 
 Windows에서는 온라인으로 Python과 고정된 패키지를 설치하고 Vina 실행 파일의 SHA-256을 검사합니다. 사용자 자료는 %LOCALAPPDATA%\PocketDock\data에 보관합니다. 이 폴더를 설치 파일과 별도로 백업하세요. 서버는 로컬 주소에서만 열립니다.
 
-Windows 빌드에는 Python 3.11, Go 1.27.5, PowerShell이 필요합니다. 저장소 루트에서 `./windows/build.ps1`을 실행하면 uv의 해시를 확인하고 `windows/package_rc.py`로 배포 ZIP을 만듭니다. 압축을 풀고 `PocketDock-Setup.exe --check`를 실행하면 프로그램을 설치하고 Python과 Vina를 확인합니다. 이 모드에서는 바로가기를 만들거나 서버를 시작하지 않습니다.
+Windows 빌드에는 Python 3.11, Go 1.27.5, PowerShell이 필요합니다. 빌드할 Python 환경에 `python -m pip install -r requirements.txt`로 의존성을 설치하세요. 패키지 안의 코드로 PDB 최초 조회와 캐시 재사용을 검사합니다. 이때 외부 서버 응답은 예시 데이터로 대체합니다. 저장소 루트에서 `./windows/build.ps1`을 실행하면 uv의 해시를 확인하고 `windows/package_rc.py`로 배포 ZIP을 만듭니다. 압축을 풀고 `PocketDock-Setup.exe --check`를 실행하면 프로그램을 설치하고 Python과 Vina를 확인합니다. 이 모드에서는 바로가기를 만들거나 서버를 시작하지 않습니다.
 
 ## macOS 및 Linux 실행
 

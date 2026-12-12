@@ -1,0 +1,38 @@
+"""Exercise the packaged PDB lookup offline, with and without a cached file."""
+
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+
+def check(root):
+    # Run via python -I so a missing module cannot be supplied by the checkout.
+    sys.path.insert(0, str(root))
+    with TemporaryDirectory() as data:
+        os.environ["POCKETDOCK_DATA"] = data
+        import catalog
+        import screening
+        import structures
+
+        for module in (catalog, screening, structures):
+            if Path(module.__file__).resolve().parent != root:
+                raise RuntimeError(f"Unexpected module path: {module.__file__}")
+        path = Path(data).resolve() / "cache" / "4nr8.cif"
+        url = "https://files.rcsb.org/download/4NR8.cif"
+        content = b"data_4NR8\n_entry.id 4NR8\n"
+        with patch("requests.get") as get:
+            response = get.return_value.__enter__.return_value
+            response.iter_content.return_value = [content]
+            for lookup in (structures.coordinates, screening.coordinates):
+                if lookup("PDB", "4nr8") != (path, url) or path.read_bytes() != content:
+                    raise RuntimeError("PDB lookup returned unexpected structure data")
+            get.assert_called_once()
+            if get.call_args.args[0] != url:
+                raise RuntimeError("Unexpected PDB request URL")
+        print("Packaged PDB lookup and cache OK")
+
+
+if __name__ == "__main__":
+    check(Path(sys.argv[1]).resolve())

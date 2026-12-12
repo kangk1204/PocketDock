@@ -5,6 +5,7 @@ import os
 import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 import zipfile
 from pathlib import Path
@@ -37,6 +38,8 @@ def notices():
 
 
 def build():
+    if VERSION in {"0.3.0-rc.8", "0.3.0-rc.9"}:
+        raise ValueError("Withdrawn release: PDB lookup fails (R-01)")
     if hashlib.sha256((ROOT / "windows/uv.exe").read_bytes()).hexdigest() != "36d6a6f3f23f538a97159440df12708d52759a2725080fba6799436688edb17e":
         raise ValueError("Unexpected uv executable")
     DIST.mkdir(parents=True, exist_ok=True)
@@ -84,6 +87,13 @@ def build():
                 name.startswith("data/") or name.endswith(".sqlite")
                 for name in check.namelist()
             )
+            unpacked = folder / "smoke"
+            check.extractall(unpacked)
+        subprocess.run(
+            [sys.executable, "-I", ROOT / "windows/smoke.py", unpacked],
+            check=True,
+            cwd=unpacked,
+        )
         exe = DIST / "PocketDock-Setup.exe"
         subprocess.run(
             ["go", "build", "-trimpath", f"-ldflags=-s -w -X main.version={VERSION}", "-o", exe, "setup.go"],

@@ -49,6 +49,8 @@ jobs:
           if (Test-Path "$($homeDir.FullName)/data") { throw 'Unexpected embedded data' }
           & "$($homeDir.FullName)/.venv/Scripts/python.exe" -c "import sys;sys.path.insert(0,sys.argv[1]);import app,windows_update;from pathlib import Path;assert windows_update.release(Path(sys.argv[1]));print(app.VERSION)" $homeDir.FullName
           if ($LASTEXITCODE) { throw 'Installed app import failed' }
+          & "$($homeDir.FullName)/.venv/Scripts/python.exe" -I ./windows/smoke.py $homeDir.FullName
+          if ($LASTEXITCODE) { throw 'Installed PDB lookup failed' }
           $cmd = Join-Path $homeDir.FullName 'PocketDock.cmd'
           & $cmd --backup "$dest/백업.zip"
           if ($LASTEXITCODE) { throw 'Backup failed' }
