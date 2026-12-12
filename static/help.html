@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PocketDock · 도움말</title>
+<link rel="stylesheet" href="/static/style.css">
+<style>
+main { max-width:940px; padding-block:36px; line-height:1.75; word-break:keep-all; overflow-wrap:anywhere; font-size:16px }
+h1 { font-size:clamp(26px,5vw,38px); letter-spacing:-.04em; margin:0 }
+.intro { padding:clamp(22px,4vw,42px); color:#fff; background:linear-gradient(115deg,#103835,#1d6357); border-radius:20px }
+.intro a { color:#c3f4df; font-weight:650; margin-right:16px }
+.intro p { color:#d4eee4 }
+section { margin-top:20px; border:1px solid #dce5e1; border-radius:16px; padding:24px; background:white }
+section h2 { margin:0 0 14px; font-size:21px }
+details { border-top:1px solid #e1eae6; padding:14px 0 }
+summary { font-size:16px; font-weight:650; color:#126456; cursor:pointer }
+details p { margin-bottom:0 }
+</style></head>
+<body>
+<header><div class="navwrap"><a class="brand" href="/"><span class="logo">⬡</span>PocketDock</a>
+<nav aria-label="주 메뉴"><a class="tab" href="/">워크벤치</a><a class="tab" href="/library">라이브러리</a><a class="tab" href="/#history">실행 기록</a><a class="tab" href="/library#analysis">결과 분석</a><a class="tab current" aria-current="page" href="/static/help.html">도움말</a></nav></div></header>
+<main>
+<div class="intro"><h1>PocketDock 시작하기</h1>
+<p>한 화합물은 워크벤치에서, 여러 화합물은 라이브러리에서 살펴보세요.</p>
+<a href="/">워크벤치 열기 →</a><a href="/library#analysis">저장한 결과 보기 →</a></div>
+<section><h2>처음 사용하는 분께</h2>
+<details open><summary>입력에서 무엇을 확인하나요?</summary><p>선택한 사람 단백질의 이름과 UniProt ID를 확인하세요. SMILES 한 줄이나 분자 한 개가 담긴 SDF를 입력하고 2D 구조와 입체정보 경고를 확인하세요. 서로 다른 입체배치는 다른 제품일 수 있습니다.</p></details>
+<details><summary>노트북에서는 어떤 설정을 고르나요?</summary><p>빠른 탐색은 공통 포켓 하나에서 최대 150종을 표본으로 검사합니다. 표준 탐색은 같은 포켓에서 선택 패널 전체를 계산합니다. 정밀 비교는 화합물별로 여러 포켓을 살펴봅니다. 추천 부위가 연구 목적에 맞는지 확인하세요. 계층 탐색은 실험적 기능입니다.</p></details>
+<details><summary>어떻게 중단하고 이어서 작업하나요?</summary><p>패널 진행 창에서 일시 중단을 선택하고 저장 완료를 기다리세요. 결과 분석에서 같은 실행을 선택해 재개할 수 있습니다. 계산 중에는 서버 창을 유지하세요. 예상 시간은 작업 조건과 처리 속도에 따라 달라집니다.</p></details>
+<details><summary>결과를 어떻게 공유하나요?</summary><p>결과 분석에서 실행을 선택하고 결과 묶음 ZIP을 저장하세요. 압축을 풀면 Excel과 HTML을 인터넷 없이 열 수 있습니다. HTML에는 분자 구조와 계산 조건이 포함되므로 공유 범위를 확인하세요.</p></details></section>
+<section><h2>결과 해석</h2>
+<details open><summary>점수가 낮을수록 실험에서도 더 좋은가요?</summary><p>Vina 점수는 계산한 자세의 예측값입니다. 같은 수용체와 포켓의 결과부터 비교하세요. 실제 결합, 효능, 안전성은 별도 실험으로 확인해야 합니다. 포즈 간 RMSD는 계산된 자세 사이의 차이입니다.</p></details>
+<details><summary>물성과 구매 경고는 어떻게 읽나요?</summary><p>logS와 µM는 예측 수용해도입니다. 공급사 자료의 mM 값과 출처가 다릅니다. QED는 약물 유사도, SA는 합성 난이도입니다. 미평가는 안전성을 보증하지 않습니다. 구매 전 SKU, 입체구조와 재고 기준일을 확인하세요.</p></details>
+<details><summary>라이브러리가 비어 있거나 3D가 보이지 않습니다</summary><p>처음 시작하면 라이브러리를 별도로 준비합니다. 서버 창에서 연결과 저장 공간 오류를 확인한 뒤 재시작하세요. 3D가 보이지 않으면 Edge나 Chrome에서 WebGL을 확인하세요. 좌표 검증 오류가 표시되면 원본을 보존하고 실행 ID를 연구 담당자에게 알려 주세요.</p></details></section>
+<p id="about" class="note">PocketDock · Research Beta</p></main>
+<script>fetch("/api/health").then(r=>r.json()).then(d=>document.getElementById("about").textContent+=" · "+d.version)</script></body></html>

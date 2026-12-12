@@ -25,7 +25,6 @@ from library_catalog import (
 from library_report import export_results
 from library_sources import SOURCE, confirm
 from library_stereo import annotation
-from pose_rmsd import first_pose_sdf
 from quality import Excluded, catalog_check, inspect_site
 from runtime_paths import acquire
 from screening import QUALITY_BATCH, QUICK_TRIES, candidates, quality_order, quick_order
@@ -460,30 +459,23 @@ def register(app, queue, slots):
         if not r:
             raise HTTPException(404, "저장된 도킹 포즈가 없습니다.")
         directory = runs.RUNS / job.hex
-        site = json.loads(r["metrics"] or "{}").get("representative")
-        if pocket is not None and (not site or pocket != site["pocket"]):
-            if not site or not any(
-                c["id"] == pocket for c in site.get("candidates", [])
-            ):
-                raise HTTPException(404, "이 화합물에서 저장한 후보 포켓이 아닙니다.")
-            saved = json.loads((directory / (cid + ".views.json")).read_text())[
-                str(pocket)
-            ]
-            site, pose = saved, saved["pose"]
-        else:
-            pose = r["pose"]
         try:
+            metrics = json.loads(r["metrics"] or "{}")
+            site = metrics.get("representative")
+            pose = r["pose"]
+            if pocket is not None and (not site or pocket != site["pocket"]):
+                if not site or not any(c["id"] == pocket for c in site.get("candidates", [])):
+                    raise HTTPException(404, "이 화합물에서 저장한 후보 포켓이 아닙니다.")
+                site = json.loads((directory / (cid + ".views.json")).read_text())[str(pocket)]
+                pose = site["pose"]
+                metrics = {}
             protein = runs.saved_protein(directory, site)
-        except (ValueError, OSError, KeyError) as exc:
-            raise HTTPException(409, "저장된 수용체를 확인할 수 없습니다.") from exc
-        selection = site["selection"] if site else json.loads(
-            (directory / "site.json").read_text()
-        )["geometry"]["selection"]
-        return {
-            "protein": protein,
-            "selection": selection,
-            "pose": pose,
-            "pose_sdf": first_pose_sdf(pose),
-        }
+            selection = site["selection"] if site else json.loads(
+                (directory / "site.json").read_text()
+            )["geometry"]["selection"]
+            sdf = runs.checked_pose(metrics, site, pose, cid, pocket if pocket is not None else (site or {}).get("pocket"))
+        except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
+            raise HTTPException(409, "저장된 수용체 또는 포즈를 검증할 수 없습니다.") from exc
+        return {"protein": protein, "selection": selection, "pose": pose, "pose_sdf": sdf}
 
     app.include_router(router)

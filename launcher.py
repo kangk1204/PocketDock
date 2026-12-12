@@ -53,9 +53,13 @@ def prepare():
             lock,
         )
         run(ROOT / "tools/uv.exe", "pip", "check", "--python", sys.executable)
+        # Process freshly installed pywin32 .pth files before importing the lock layer.
+        import site
+
+        site.addsitedir(str(ROOT / ".venv" / "Lib" / "site-packages"))
         marker.write_text(digest)
-    from runtime_paths import VINA
     from downloads import receive
+    from runtime_paths import VINA
 
     checksum = "e0c4b2715e0c1a74f6e92d0f3be0328ac97542eafbc111e6b1efad897a73cce5"
     if not VINA.exists() or hashlib.sha256(VINA.read_bytes()).hexdigest() != checksum:
@@ -102,6 +106,7 @@ def main():
         if "--check" in sys.argv:
             return
         import uvicorn
+
         from catalog import DB
 
         if not DB.exists():

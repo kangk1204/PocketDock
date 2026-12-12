@@ -11,7 +11,7 @@ import library_runs as runs
 from catalog import ROOT
 from library_catalog import CATEGORIES, PROFILES, structure_svg
 from library_excel import STATES, result_workbook
-from pose_rmsd import first_pose_sdf
+from runtime_paths import VERSION
 
 STATIC = ROOT / "static"
 VENDOR = STATIC / "vendor/molstar-5.13.1"
@@ -79,7 +79,7 @@ def report_data(run, rows):
                         "selection": geometry["selection"],
                     }
                 view["site"] = site_id
-                view["sdf"] = first_pose_sdf(poses[cid] if winner else source["pose"])
+                view["sdf"] = runs.checked_pose(metrics if winner else {}, source, poses[cid] if winner else source["pose"], cid, pocket)
             except (OSError, KeyError, ValueError, TypeError, AttributeError):
                 view["error"] = "저장된 좌표 또는 원자 매핑을 확인할 수 없습니다."
     return {
@@ -87,6 +87,7 @@ def report_data(run, rows):
         "proteins": proteins,
         "sites": sites,
         "states": STATES,
+        "report_version": VERSION,
         "job": run["id"],
         "context": run.get("context"),
         "panel_hash": run.get("panel_hash"),

@@ -19,7 +19,7 @@
     get("settings").after(evidence);
   }
   get("stamp").textContent = timestamp + " 저장 · " + status[data.status] + " 시점의 결과";
-  get("origin").textContent = "라이브러리 " + request.version + " · 추가 물성 " +
+  get("origin").textContent = "PocketDock " + data.report_version + " · 라이브러리 " + request.version + " · 추가 물성 " +
     Array.from(new Set(rows.map(r => r.property_version))).join(", ") + " · 실행 " + data.job +
     " · 계산 환경 " + (request.engine ? JSON.stringify(request.engine) : "미기록") +
     " · 패널 SHA-256 " + (data.panel_hash || "미기록") +
@@ -37,7 +37,12 @@
     get("summary").append(group);
   }
 
-  get("mixedWarning").hidden = request.pocket != null;
+  const winners = new Set(rows.flatMap(r => r.views.filter(v => v.winner).map(v => v.id)));
+  get("mixedWarning").hidden = winners.size < 2;
+  const processed = rows.filter(r => r.status !== "unsearched").length;
+  if (rows.length && (request.strategy !== "full" || processed < rows.length))
+    get("stamp").textContent += " · " + (request.strategy !== "full" ? "표본 탐색" : "부분 결과") +
+      " · 패널 " + (processed*100/rows.length).toFixed(1) + "% 처리. 미탐색 후보는 평가되지 않았습니다.";
   let selection;
   let revision = 0;
   function message(text) {
@@ -96,7 +101,7 @@
       fact("대표 포즈", r.energy.toFixed(2) + " kcal/mol · 접촉 " + m.contacts + " / 충돌 " + m.clashes +
         (m.pose_rmsd_median_A == null ? "" : "\n포즈 간 RMSD 중앙값 " + m.pose_rmsd_median_A.toFixed(2) + " Å"));
     }
-    fact("상태 · 선택 경로", [states[r.status], r.stage, r.detail].filter(Boolean).join(" · "));
+    fact("상태 · 선택 경로", [states[r.status], r.stage, r.detail, r.view_note].filter(Boolean).join(" · "));
     fact("예측 물성", propertyText(r));
     fact("독성 근거", toxText(r));
     fact("입체구조 검토", stereoText(r), !!r.stereo.unassigned);

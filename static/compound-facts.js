@@ -9,6 +9,7 @@ function auditText(r) {
 }
 function identityText(r) {
   return ["입력 · " + r.input_smiles, r.cid,
+    r.offer.smiles && r.offer.smiles !== r.input_smiles && "공급사 원문 · " + r.offer.smiles + "\n표준화 과정에서 염, 전하 또는 표기 방식이 달라질 수 있습니다.",
     r.pose_key && "대표 포즈 · " + r.pose_smiles, r.pose_key,
     "추가 물성 · " + r.property_version, "공급사 수용해도 · " + (r.offer.water ?? "미기재") + " (mM 원문) · " + r.water_version].filter(Boolean).join("\n");
 }

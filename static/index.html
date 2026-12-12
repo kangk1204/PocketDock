@@ -21,6 +21,8 @@
           ><button class="tab" id="runsTab">
             실행 기록 <span id="runCount">0</span>
           </button>
+          <a href="/library#analysis" class="tab library-nav" id="analysisTab">결과 분석</a>
+          <a href="/static/help.html" class="tab library-nav">도움말</a>
         </nav>
         <span class="engine">AutoDock Vina <b>1.2.7</b></span>
       </div>
@@ -104,7 +106,7 @@
             <div class="fields">
               <div>
                 <label for="exhaust">탐색 강도</label
-                ><input id="exhaust" type="number" min="1" max="32" value="8" />
+                ><input id="exhaust" autocomplete="off" type="number" min="1" max="32" value="8" />
               </div>
               <div>
                 <label for="padding">박스 여백 (Å)</label

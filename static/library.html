@@ -19,10 +19,12 @@
           <a class="tab library-nav" href="/">워크벤치</a
           ><a
             href="/library"
-            class="tab library-nav current"
+            class="tab library-nav current" id="libraryTab"
             aria-current="page"
             >라이브러리</a
           ><a class="tab library-nav" href="/#history">실행 기록</a>
+          <a href="/library#analysis" class="tab library-nav" id="analysisTab">결과 분석</a>
+          <a href="/static/help.html" class="tab library-nav">도움말</a>
         </nav>
         <span class="engine">AutoDock Vina <b>1.2.7</b></span>
       </div>
@@ -71,7 +73,7 @@
         <span id="availableEta" class="banner-eta" hidden></span>
       </section>
       <div id="libError" class="error" role="alert"></div>
-      <form id="libForm">
+      <form id="libForm" autocomplete="off">
         <div class="lib-grid">
           <section class="card libcard">
             <h2 data-help="구매 근거가 있는 화합물 중 도킹에 쓸 후보를 고릅니다.">구매 가능 패널</h2>
@@ -121,9 +123,9 @@
               <div>
                 <label for="planMode" data-help="빠른 탐색은 최대 150종, 표준 탐색은 전체를 공통 포켓 하나에서 비교합니다.">실행 설정</label>
                 <select id="planMode">
-                  <option value="quick">빠른 탐색 · 다양성 표본 150종</option>
+                  <option value="quick" selected>빠른 탐색 · 다양성 표본 150종</option>
                   <option value="standard">표준 탐색 · 공통 포켓 전수 도킹</option>
-                  <option value="compare" selected>정밀 비교 · 여러 포켓 전수 도킹</option>
+                  <option value="compare">정밀 비교 · 여러 포켓 전수 도킹</option>
                   <option value="custom">직접 설정</option>
                 </select>
               </div>
@@ -146,8 +148,8 @@
                 <div>
                   <label for="siteMode" data-help="화합물마다 여러 포켓을 비교하거나 패널 전체에 같은 포켓을 사용합니다.">포켓 선택 방식</label>
                   <select id="siteMode" aria-describedby="siteModeNote">
-                    <option value="auto" selected>여러 구조·포켓 자동 비교</option>
-                    <option value="smart">지능형 · 공통 포켓 1개 (노트북)</option>
+                    <option value="auto">여러 구조·포켓 자동 비교</option>
+                    <option value="smart" selected>지능형 · 공통 포켓 1개 (노트북)</option>
                     <option value="single">단일 포켓 고정</option>
                   </select>
                 </div>
@@ -167,6 +169,10 @@
                 <div role="status">
                   <strong id="smartTitle"></strong>
                   <p id="smartEvidence" class="note"></p>
+                  <details id="smartExclusions" hidden>
+                    <summary>포켓 후보 제외 사유</summary>
+                    <ul id="smartReasons" class="note"></ul>
+                  </details>
                 </div>
                 <button id="retrySmart" type="button" class="textbtn" hidden>다시 선정</button>
               </div>
@@ -189,7 +195,7 @@
                   ><select id="strategy">
                     <option value="full">전수 도킹</option>
                     <option value="hierarchy">계층 탐색 · 실험적</option>
-                    <option value="diverse">다양성 표본</option>
+                    <option value="diverse" selected>다양성 표본</option>
                   </select>
                 </div>
                 <div>
@@ -226,6 +232,7 @@
             </details>
             </fieldset>
             <div class="dock-actions">
+              <p id="sampleHint" class="sample-hint" aria-live="polite" hidden></p>
               <p class="note" id="estimate"></p>
               <button id="libLaunch" class="primary" type="submit" aria-haspopup="dialog" aria-controls="batchDialog" disabled>
                 패널 도킹 실행
@@ -344,6 +351,7 @@
             </div>
           </div>
           <div id="batchOutput" role="region" aria-label="패널 도킹 결과" tabindex="-1" hidden>
+            <p id="resultCoverage" class="sample-hint" hidden></p>
             <div class="result-toolbar">
               <h3>패널 도킹 결과</h3>
               <div class="result-files">
@@ -399,6 +407,7 @@
                 <div class="pose-legend" id="poseLegend" hidden>
                   <span>리간드 탄소</span><span>포켓 잔기</span><span>단백질</span>
                 </div>
+                <img id="resultImage" alt="도킹 입력 2D 구조" width="220" height="130" hidden>
                 <dl id="resultFacts" hidden>
                   <div><dt>구조 검토 · 등급 내 순위</dt><dd id="resultAudit"></dd></div>
                   <div><dt>입력과 대표 포즈</dt><dd id="resultIdentity"></dd></div>

@@ -24,6 +24,7 @@ Source: "uv-LICENSE.txt"; DestDir: "{app}\tools"
 Source: "requirements.lock"; DestDir: "{app}"; Flags: ignoreversion
 Source: "PocketDock.cmd"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"
+Source: "..\docs\Release-Notes.md"; DestDir: "{app}"
 Source: "..\dist\QuickStart-*.pdf"; DestDir: "{app}"; Flags: skipifsourcedoesntexist
 Source: "..\dist\Third-Party-Notices.txt"; DestDir: "{app}"; Flags: skipifsourcedoesntexist
 

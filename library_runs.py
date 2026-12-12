@@ -204,6 +204,19 @@ def prepare_fixed_run(job, req, folder):
     return context, (row, site, geo, pdb, size, present, prepared)
 
 
+def checked_pose(metrics, source, pose, cid, pocket):
+    """Old views have no binding metadata. Check every available field."""
+    if not pose or not pose.strip():
+        raise ValueError("포즈 좌표가 없습니다.")
+    if source:
+        if source.get("cid", cid) != cid or source.get("pocket", pocket) != pocket:
+            raise ValueError("저장된 포즈의 화합물 또는 포켓이 다릅니다.")
+    expected = (source or {}).get("pose_sha256") or metrics.get("pose_sha256")
+    if expected and hashlib.sha256(pose.encode()).hexdigest() != expected:
+        raise ValueError("저장된 포즈 해시가 다릅니다.")
+    return first_pose_sdf(pose)
+
+
 def saved_protein(folder, site):
     if site:
         key = site["protein_sha256"]
@@ -236,7 +249,11 @@ def store_representative(folder, work, manifest, cid):
         for candidate in comparison["top"][1:]:
             pid = candidate["id"]
             v = json.loads((work / "candidate_views" / f"{pid}.json").read_text())
+            if v.get("pocket_id", pid) != pid:
+                raise ValueError("후보 포켓 번호가 일치하지 않습니다.")
             views[str(pid)] = {
+                "cid": cid, "pocket": pid,
+                "pose_sha256": hashlib.sha256(v["pose"].encode()).hexdigest(),
                 "protein_sha256": store_protein(folder, v["structure"].encode()),
                 "selection": v["selection"],
                 "pose": v["pose"],
@@ -246,6 +263,7 @@ def store_representative(folder, work, manifest, cid):
         tmp.write_text(json.dumps(views))
         tmp.replace(path)
     return {
+        "cid": cid,
         "structure": winner["sid"].upper(),
         "kind": winner["kind"],
         "pocket": winner["id"],
@@ -402,6 +420,7 @@ def _run(job):
                             )
                         )
                         pose = (work / "poses.pdbqt").read_text().split("ENDMDL", 1)[0]
+                        metrics = json.dumps(dict(json.loads(metrics), pose_sha256=hashlib.sha256(pose.encode()).hexdigest()))
                         status = "accepted"
                     except Excluded as e:
                         val = None
@@ -725,7 +744,9 @@ def result_rows(job):
         pocket = fixed.get("id") or (metrics.get("representative") or {}).get("pocket")
         if pocket and rank:
             pockets[pocket] += 1
+        site = metrics.get("representative") or {}
         result.update(
+            view_note="이전 기록 · 대표 포즈만 보관" if site.get("compared", 0) > 1 and not site.get("candidates") else "",
             products=offers, pocket_rank=pockets[pocket] if pocket and rank else None,
             stereo=stereo, tier=tier, tier_rank=rank, warnings=flags,
             input_smiles=r["smiles"], pose_key=key, pose_smiles=smiles,
@@ -786,7 +807,7 @@ def csv_result(job):
             "unassigned_stereo_count",
             "chembl36_exact_key",
             "input_smiles", "pose_inchikey", "pose_smiles", "structure_tier",
-            "tier_rank", "warnings", "PAINS", "water_observations", "water_release", "pocket_rank", "product_review",
+            "tier_rank", "warnings", "PAINS", "water_observations", "water_release", "pocket_rank", "product_review", "view_note",
         ]
     )
     fixed_pocket = json.loads(getjob(job)["request"]).get("pocket")
@@ -835,7 +856,7 @@ def csv_result(job):
                 r["stereo"].get("chembl"),
                 r["input_smiles"], r["pose_key"], r["pose_smiles"], r["tier"],
                 r["tier_rank"], " / ".join(r["warnings"]), json.dumps(r["interference"]),
-                json.dumps(offer.get("observations"), ensure_ascii=False), r["water_version"], r["pocket_rank"], offer["review"],
+                json.dumps(offer.get("observations"), ensure_ascii=False), r["water_version"], r["pocket_rank"], offer["review"], r["view_note"],
             ]
         )
     return "\ufeff" + out.getvalue()

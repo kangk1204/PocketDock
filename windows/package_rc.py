@@ -1,0 +1,111 @@
+"""Build the offline installer payload from a source allowlist. No research data."""
+
+import hashlib
+import os
+import shutil
+import subprocess
+import tempfile
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DIST = ROOT / "dist" / "PocketDock-v0.3.0-rc.1"
+LICENSES = [
+    "windows/Go-LICENSE.txt",
+    "windows/uv-LICENSE.txt",
+    "tools/Vina-LICENSE",
+    "static/vendor/molstar-5.13.1/LICENSE",
+    "static/vendor/3Dmol-LICENSE",
+    "static/vendor/3Dmol-min.js.LICENSE.txt",
+]
+
+
+def notices():
+    text = [
+        "PocketDock Research Beta · Third-party notices",
+        "Included: uv 0.13.14, Go runtime (self-extractor), Mol* 5.13.1 and 3Dmol.js.",
+        "AutoDock Vina 1.2.7, Python and Python packages are obtained at first launch.",
+        "Python package terms are available with installed package metadata.",
+        "Research databases are not embedded. Consult each source before redistribution.",
+        "Data sources and references are listed in the installed README.md.",
+    ]
+    for path in LICENSES:
+        text.extend([path, (ROOT / path).read_text(encoding="utf-8")])
+    return "\n\n".join(text)
+
+
+def build():
+    if hashlib.sha256((ROOT / "windows/uv.exe").read_bytes()).hexdigest() != "36d6a6f3f23f538a97159440df12708d52759a2725080fba6799436688edb17e":
+        raise ValueError("Unexpected uv executable")
+    DIST.mkdir(parents=True, exist_ok=True)
+    for name in ("QuickStart-KO.pdf", "QuickStart-EN.pdf", "Release-Notes.md"):
+        shutil.copyfile(ROOT / "docs" / name, DIST / name)
+    (DIST / "Third-Party-Notices.txt").write_text(notices(), encoding="utf-8")
+    files = subprocess.check_output(
+        ["git", "ls-files", "--", "*.py", "static"], cwd=ROOT, text=True
+    ).splitlines()
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        shutil.copyfile(ROOT / "windows/setup.go", folder / "setup.go")
+        with zipfile.ZipFile(
+            folder / "payload.zip", "w", zipfile.ZIP_DEFLATED
+        ) as archive:
+            for rel in files:
+                if rel.startswith("static/") or (
+                    "/" not in rel and not rel.startswith("test_")
+                ):
+                    archive.write(ROOT / rel, rel)
+            for rel in ("tools/af2_v1_anchors.tsv", "tools/Vina-LICENSE", "README.md"):
+                archive.write(ROOT / rel, rel)
+            for rel in ("requirements.lock", "PocketDock.cmd"):
+                archive.writestr(
+                    rel,
+                    (ROOT / "windows" / rel).read_text().replace("\n", "\r\n").encode(),
+                )
+            for rel in (
+                "QuickStart-KO.pdf",
+                "QuickStart-EN.pdf",
+                "Release-Notes.md",
+                "Third-Party-Notices.txt",
+            ):
+                archive.write(DIST / rel, rel)
+            archive.write(ROOT / "windows/uv.exe", "tools/uv.exe")
+        with zipfile.ZipFile(folder / "payload.zip") as check:
+            assert check.testzip() is None and "static/help.html" in check.namelist()
+            assert not any(
+                name.startswith("data/") or name.endswith(".sqlite")
+                for name in check.namelist()
+            )
+        exe = DIST / "PocketDock-Setup.exe"
+        subprocess.run(
+            ["go", "build", "-trimpath", "-ldflags=-s -w", "-o", exe, "setup.go"],
+            env=dict(os.environ, GOOS="windows", GOARCH="amd64", CGO_ENABLED="0"),
+            cwd=folder,
+            check=True,
+        )
+        if (folder / "payload.zip").read_bytes() not in exe.read_bytes():
+            raise RuntimeError("Embedded payload not found")
+    names = [
+        "PocketDock-Setup.exe",
+        "QuickStart-KO.pdf",
+        "QuickStart-EN.pdf",
+        "Release-Notes.md",
+        "Third-Party-Notices.txt",
+    ]
+    with (DIST / "SHA256SUMS.txt").open("w", encoding="utf-8") as sums:
+        for name in names:
+            print(
+                hashlib.sha256((DIST / name).read_bytes()).hexdigest(),
+                name,
+                sep="  ",
+                file=sums,
+            )
+    with zipfile.ZipFile(
+        DIST.parent / (DIST.name + ".zip"), "w", zipfile.ZIP_DEFLATED
+    ) as bundle:
+        for name in names + ["SHA256SUMS.txt"]:
+            bundle.write(DIST / name, name)
+
+
+if __name__ == "__main__":
+    build()

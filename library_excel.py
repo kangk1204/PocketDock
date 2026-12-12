@@ -6,10 +6,12 @@ from io import BytesIO
 
 from openpyxl import Workbook
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE, Cell
-from openpyxl.styles import Font, PatternFill
+from openpyxl.formatting.rule import CellIsRule
+from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from library_catalog import CATEGORIES, PROFILES
+from runtime_paths import VERSION
 
 METRICS = {
     "pose_rmsd_median_A": "포즈 간 RMSD 중앙값 (Å)",
@@ -82,7 +84,7 @@ def result_workbook(run, rows):
         "미지정 입체 요소 수",
         "ChEMBL 36 동일 InChIKey",
         "도킹 입력 SMILES", "대표 포즈 InChIKey", "대표 포즈 SMILES",
-        "구조 검토 등급", "등급 내 순위", "확인 사항", "PAINS 간섭 경고", "수용해도 원본별 기록", "공급사 수용해도 출처 릴리스", "동일 포켓 순위", "제품 검토",
+        "구조 검토 등급", "등급 내 순위", "확인 사항", "PAINS 간섭 경고", "수용해도 원본별 기록", "공급사 수용해도 출처 릴리스", "동일 포켓 순위", "제품 검토", "포즈 보관 범위",
     ]
     append_row(results, headers)
     comparisons = book.create_sheet("구조·포켓 비교")
@@ -125,13 +127,13 @@ def result_workbook(run, rows):
                     c.get("pose_rmsd_median_A"),
                 ],
             )
-        if req.get("pocket") and r["status"] == "accepted":
-            fixed = r["fixed"]
-            append_row(comparisons, [r["name"], r["cid"], 1, fixed.get("sid"), req["pocket"],
+        if not site.get("candidates") and r["status"] == "accepted":
+            fixed = r["fixed"] if not site else dict(site, sid=site["structure"])
+            append_row(comparisons, [r["name"], r["cid"], 1, (fixed.get("sid") or "").upper(), site.get("pocket", req.get("pocket")),
                        fixed.get("method"), fixed.get("label"), r["energy"], metrics.get("pose_rmsd_median_A")])
         for product in r["products"]:
             append_row(products, [r["cid"], r["name"], product.get("name"), product.get("vendor"),
-                       product.get("sku"), "구매 보류" if product["review"] else "입력 구조 일치",
+                       product.get("sku"), "구매 보류" if product["review"] else "표준화 구조 일치",
                        product["url"], product.get("smiles"), product.get("checked"), ", ".join(product.get("source_sheets", []))])
         if r["status"] not in ("accepted", "unsearched") or r["tier"] == "quarantined":
             append_row(excluded, [r["cid"], r["name"], STATES[r["status"]], r["stage"], r["detail"] or ", ".join(r["warnings"])])
@@ -191,7 +193,7 @@ def result_workbook(run, rows):
                 "미검토" if r["interference"] is None else " / ".join(r["interference"]) or "경고 없음",
                 " · ".join(f"{o['sheet']} 행 {o['row']} = {o['water'] if o['water'] is not None else '미기재'}"
                            for o in offer.get("observations", [])) or "이전 릴리스 · 개별 원문 미보관",
-                r["water_version"], r["pocket_rank"], "구매 보류" if offer["review"] else "입력 구조 일치",
+                r["water_version"], r["pocket_rank"], "구매 보류" if offer["review"] else "표준화 구조 일치", r["view_note"],
             ],
         )
     comparisons.auto_filter.ref = comparisons.dimensions
@@ -222,6 +224,8 @@ def result_workbook(run, rows):
         ("구조 군집", req.get("group") if req.get("group") is not None else "전체"),
         ("탐색 여백 (Å)", req.get("padding")),
         ("입력 조건 SHA-256", run.get("context") or "미기록"),
+        ("보고서 버전", VERSION),
+        ("처리 비율", f"{(len(rows)-counts['unsearched']) / len(rows):.1%}" if rows else "—"),
         ("실행 ID", run["id"]),
         ("내보낸 시각 (UTC)", run.get("exported")),
         ("실행 상태", run.get("status")),
@@ -303,7 +307,19 @@ def result_workbook(run, rows):
         sheet.auto_filter.ref = sheet.dimensions
         for column in sheet.columns:
             sheet.column_dimensions[column[0].column_letter].width = 90 if sheet is guide and column[0].column == 2 else 32
+    info.freeze_panes = "B2"
+    info.sheet_view.showGridLines = False
+    for key, value in info.iter_rows(min_row=2):
+        key.font = Font(bold=True, color="16685E")
+        value.alignment = Alignment(wrap_text=True, vertical="center")
+        info.row_dimensions[key.row].height = min(150, 20 * (1 + len(str(value.value)) // 48))
+    for sheet, column in ((results, get_column_letter(headers.index("제품 검토")+1)), (products, "F")):
+        if sheet.max_row > 1:
+            sheet.conditional_formatting.add(f"{column}2:{column}{sheet.max_row}",
+                CellIsRule(operator="equal", formula=['"구매 보류"'], fill=PatternFill("solid", fgColor="FFE1CE")))
+    book.active = info
     for sheet in book:
+        sheet.row_dimensions[1].height = 25
         for cell in sheet[1]:
             cell.font = Font(bold=True, color="FFFFFF")
             cell.fill = PatternFill("solid", fgColor="16685E")

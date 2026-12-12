@@ -229,6 +229,7 @@ async function estimate() {
   const rev = ++estimateRev,
     p = req();
   $("libLaunch").disabled = true;
+  $("sampleHint").hidden = true;
   $("budget").disabled = p.strategy === "full";
   $("budgetHelp").textContent = p.strategy === "full"
     ? "전수 도킹은 전체를 처리합니다. 수를 제한하려면 다양성 표본 또는 계층 탐색을 선택하세요."
@@ -258,6 +259,11 @@ async function estimate() {
         (d.range_minutes
           ? "동일 도킹 조건 실측 기준 약 " + d.range_minutes.join("–") + "분"
           : "동일 조건의 시간 표본 수집 중") + " (표본 " + d.samples + "건)";
+    if (d.total && p.strategy !== "full") {
+      $("sampleHint").hidden = false;
+      setText("sampleHint", "표본 탐색 · " + (100*d.attempts/d.total).toFixed(1) +
+        "% 계산 예정. 선택되지 않은 후보는 평가되지 않습니다.");
+    }
     $("libLaunch").disabled = unavailable || !d.attempts;
   } catch (e) {
     if (rev === estimateRev) error(e);
@@ -385,6 +391,8 @@ async function lookupTarget(level) {
   $("siteReason").textContent = "";
   $("retrySmart").hidden = true;
   setText("smartTitle", "표적 단백질을 선택하세요.");
+  $("smartExclusions").hidden = true;
+  $("smartExclusions").open = false;
   setText("smartEvidence", "");
   const levels = ["targetHits", "structures", "pockets"];
   for (const key of levels.slice(level)) $(key).replaceChildren();
@@ -409,7 +417,10 @@ async function lookupTarget(level) {
         if (v !== targetRev) return;
         $("pockets").replaceChildren(opt(chosen.pocket, smartSiteName(chosen)));
         setText("smartTitle", smartSiteName(chosen));
-        setText("smartEvidence", smartEvidence(chosen));
+        setText("smartEvidence", smartEvidence({...chosen, excluded: {}}));
+        const reasons = Object.entries(chosen.excluded || {});
+        $("smartReasons").replaceChildren(...reasons.map(([k, n]) => node("li", k + " · " + n + "건")));
+        $("smartExclusions").hidden = reasons.length === 0;
       } catch (e) {
         if (v !== targetRev) return;
         setText("smartTitle", "공통 포켓을 선정하지 못했습니다.");
@@ -612,6 +623,8 @@ function inspectResult(r, redraw = true) {
   const site = metrics?.representative;
   for (const b of $("resultRows").querySelectorAll("button[data-cid]"))
     b.setAttribute("aria-pressed", String(b.dataset.cid === r?.cid));
+  $("resultImage").hidden = !r;
+  if (r) $("resultImage").src = "/api/library/depict/" + lastRequest.version + "/" + encodeURIComponent(r.cid);
   $("resultFacts").hidden = !r;
   $("resultBranch").hidden = !r || r.status !== "unsearched" || busy || lastRequest?.group != null;
   if (r) {
@@ -622,7 +635,7 @@ function inspectResult(r, redraw = true) {
     $("resultAudit").classList.toggle("needs-review", r.warnings.length > 0 || !!r.interference?.length);
     setText("resultIdentity", identityText(r));
     $("resultStereo").classList.toggle("needs-review", !!r.stereo?.unassigned);
-    setText("resultReason", [labels[r.status], r.stage, r.detail].filter(Boolean).join(" · "));
+    setText("resultReason", [labels[r.status], r.stage, r.detail, r.view_note].filter(Boolean).join(" · "));
     setText("resultGroup", "구조 군집 " + r.group + (r.pharm_bits == null ? "" :
       r.pharm_group == null ? " · 파마코포어 특징 쌍 없음" : " · 파마코포어 군집 " + r.pharm_group));
     $("resultOffer").replaceChildren();
@@ -1015,6 +1028,10 @@ async function poll(openWhenActive = false) {
     $("propertySource").textContent = "실행 패널 " + p.version +
       " · 동일 구조의 QED·ClinTox·파마코포어 출처 " + s.property_reference;
   $("representativeNote").hidden = p.pocket != null;
+  $("resultCoverage").hidden = !s.total || (p.strategy === "full" && s.processed === s.total);
+  if (s.total) setText("resultCoverage", (p.strategy !== "full" ? "표본 탐색" : "부분 결과") +
+    " · " + s.processed + " / " + s.total + "종 처리 (" + (s.processed*100/s.total).toFixed(1) +
+    "%). 미탐색 화합물의 결합 여부는 알 수 없습니다.");
   $("fullBatch").hidden = s.status !== "complete" || s.total === s.processed;
   $("bundleLink").href = "/api/library/runs/" + id + "/results.zip";
   $("reportLink").href = "/api/library/runs/" + id + "/results.html";
@@ -1317,6 +1334,17 @@ $("useRelease").onclick = () => {
   if (!busy && !submitting) location.reload();
 };
 async function loadCatalog() {
+  const state = await api("/build-status");
+  if (!state.version) {
+    $("libSetup").disabled = $("libDockSetup").disabled = true;
+    $("catalogUpdate").hidden = false;
+    setText("catalogUpdate", state.stage === "supplier" ? "공급사 재고 확인 중 · " + (state.confirmed_skus ?? 0) + "개 확인" :
+      state.stage === "index" ? "구조 필터와 군집 계산 중입니다." :
+      "라이브러리 준비를 기다리고 있습니다. 지연되면 서버 창에서 오류를 확인하세요.");
+    setTimeout(() => loadCatalog().catch(error), 6000);
+    return;
+  }
+  lock();
   const c = await api("/catalog");
   version = c.version;
   buildStatus();
@@ -1329,6 +1357,7 @@ async function loadCatalog() {
     $("profile").add(opt(k, v));
   $("profile").value = c.filter_version >= 3 ? "loose" : "standard";
   if (lastRequest) { renderContext(lastRequest); renderRunControls(); }
+  $("siteMode").onchange();
   await preview();
 }
 const panes = [...document.querySelectorAll("[data-pane]")];
@@ -1355,6 +1384,12 @@ $("oldRuns").onchange = async event => {
   } catch (e) { error(e); }
 };
 function showPane(id) {
+  for (const key of ["analysisTab", "libraryTab"]) {
+    const active = (key === "analysisTab") === (id === "analysis");
+    $(key).classList.toggle("current", active);
+    if (active) $(key).setAttribute("aria-current", "page");
+    else $(key).removeAttribute("aria-current");
+  }
   for (const button of panes) {
     const key = button.dataset.pane;
     $(key).hidden = key !== id;
@@ -1387,5 +1422,11 @@ else if (initialRun) {
   showPane("analysis");
   selectRun(initialRun, initialRun === linkedRun);
 }
+if (location.hash === "#analysis") showPane("analysis");
+$("analysisTab").onclick = event => {
+  event.preventDefault();
+  showPane("analysis");
+  $("libHistory").focus();
+};
 loadCatalog().catch(error);
 loadHistory().catch(error);
