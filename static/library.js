@@ -385,6 +385,7 @@ function resetMembers() {
 }
 let targetRev = 0;
 async function lookupTarget(level) {
+  showPocketReview();
   const v = ++targetRev;
   ++estimateRev;
   $("libLaunch").disabled = true;
@@ -400,15 +401,29 @@ async function lookupTarget(level) {
     if (level === 0) {
       const q = $("libProtein").value.trim();
       if (!q) return;
-      const data = await fetch("/api/proteins?q=" + encodeURIComponent(q)).then(
-        (r) => r.json(),
-      );
+      const response = await fetch("/api/proteins?q=" + encodeURIComponent(q));
+      if (!response.ok) throw Error("표적 검색에 실패했습니다. 다시 검색하세요.");
+      const data = await response.json();
       if (v !== targetRev) return;
       $("targetHits").replaceChildren(
-        ...data.map((r) => opt(r.acc, r.genes + " · " + r.acc)),
+        ...data.map(r => {
+          const option = opt(r.acc, (r.pdb ? "PDB " + r.pdb.toUpperCase() + " · " : "") + r.genes + " · " + r.acc);
+          if (r.pdb) option.dataset.pdb = r.pdb;
+          return option;
+        }),
       );
     }
     const acc = accession();
+    const pdb = !$("preset").value && $("targetHits").selectedOptions[0]?.dataset.pdb;
+    if (level === 0 && !acc) setText("targetMessage", "일치하는 단백질이 없습니다. 이름이나 ID를 확인하세요.");
+    if (pdb && level === 0) {
+      $("planMode").value = "custom";
+      $("siteMode").value = "single";
+      $("siteMode").onchange();
+      return;
+    }
+    if (acc) setText("targetMessage", pdb && $("siteMode").value !== "single"
+      ? "구조를 지정하려면 단일 포켓 고정을 선택하세요. 현재는 이 단백질의 다른 구조도 사용합니다." : "");
     if (!acc || $("siteMode").value === "auto") return;
     if ($("siteMode").value === "smart") {
       setText("smartTitle", "구조 품질과 결합 부위를 비교하고 있습니다…");
@@ -435,7 +450,11 @@ async function lookupTarget(level) {
       $("structures").replaceChildren(
         ...data.map((r) => opt(r.kind + "/" + r.sid, r.kind + " · " + r.sid)),
       );
-      const preset = $("preset").selectedOptions[0]?.dataset.structure;
+      const preset = pdb ? "PDB/" + pdb : $("preset").selectedOptions[0]?.dataset.structure;
+      if (pdb && !data.some(r => r.kind + "/" + r.sid === preset)) {
+        $("structures").replaceChildren();
+        throw Error("선택한 PDB 구조를 찾지 못했습니다.");
+      }
       if (preset && data.some((r) => r.kind + "/" + r.sid === preset))
         $("structures").value = preset;
     }
@@ -449,13 +468,17 @@ async function lookupTarget(level) {
     $("pockets").replaceChildren(
       ...data.map((r) => opt(r.id, r.method + " · " + r.label)),
     );
+    if (!data.length) setText("siteReason", "이 구조에서 확인된 포켓이 없습니다. 다른 구조를 선택하세요.");
     const presetPocket = Number($("preset").value.split(":")[1]);
     if (level <= 1 && data.some((r) => r.id === presetPocket))
       $("pockets").value = presetPocket;
   } catch (e) {
     if (v === targetRev) error(e);
   } finally {
-    if (v === targetRev) estimate();
+    if (v === targetRev) {
+      if ($("siteMode").value !== "auto") showPocketReview(accession(), $("pockets").value);
+      estimate();
+    }
   }
 }
 function store(k, v) {
@@ -1185,6 +1208,7 @@ for (const k of ["strategy", "budget", "branch", "intensity"])
 $("pockets").onchange = () => {
   ++targetRev;
   setText("siteReason", "");
+  showPocketReview(accession(), $("pockets").value);
   estimate();
 };
 $("retrySmart").onclick = () => lookupTarget(1);
@@ -1207,6 +1231,8 @@ $("preset").onchange = () => {
 };
 const searchLibraryTarget = debounce(() => lookupTarget(0), 250);
 $("libProtein").oninput = () => {
+  showPocketReview();
+  setText("targetMessage", "");
   ++targetRev;
   ++estimateRev;
   setText("smartTitle", "표적 검색 중…");

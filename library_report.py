@@ -154,7 +154,11 @@ def export_results(run, extension):
     else:
         with BytesIO() as stream:
             with ZipFile(stream, "w", compression=ZIP_DEFLATED) as archive:
-                archive.writestr(base + ".xlsx", result_workbook(run, rows))
-                archive.writestr(base + ".html", html_report(run, rows))
+                hashes = []
+                for suffix, render in ((".xlsx", result_workbook), (".html", html_report)):
+                    content = render(run, rows)
+                    archive.writestr(base + suffix, content)
+                    hashes.append(f"{hashlib.sha256(content).hexdigest()}  {base}{suffix}\n")
+                archive.writestr("SHA256SUMS.txt", "".join(hashes))
             content = stream.getvalue()
     return base + "." + extension, content

@@ -6,6 +6,7 @@
     <title>라이브러리 · PocketDock</title>
     <link rel="stylesheet" href="/static/style.css" />
     <link rel="stylesheet" href="/static/library.css" />
+    <script defer src="/static/pocket-review.js"></script>
     <script defer src="/static/library-pose.js"></script>
     <script defer src="/static/library-help.js"></script>
     <script defer src="/static/compound-facts.js"></script>
@@ -159,11 +160,12 @@
                 선택합니다.
               </p>
               <div id="customTarget" hidden>
-                <label for="libProtein" data-help="단백질 이름, 유전자 기호 또는 UniProt ID로 표적을 찾습니다.">사람 단백질 검색</label
+                <label for="libProtein" data-help="단백질명, 유전자, UniProt 또는 PDB ID로 검색하세요. PDB ID로 찾으면 해당 구조에서 포켓을 직접 고릅니다.">사람 단백질 검색</label
                 ><input
                   id="libProtein"
-                  placeholder="단백질명 / UniProt"
+                  placeholder="단백질명, UniProt 또는 PDB ID"
                 /><select id="targetHits" aria-label="표적 선택"></select>
+                <p class="note" id="targetMessage" role="status"></p>
               </div>
               <div id="smartSite" hidden>
                 <div role="status">
@@ -186,6 +188,7 @@
                 </button>
                 <p id="siteReason" role="status"></p>
               </div>
+              <details id="pocketReview" hidden></details>
               <details id="advanced">
                 <summary>고급 설정</summary>
                 <p class="note" id="budgetHelp">전수 도킹은 선택한 패널 전체를 처리합니다. 수를 제한하려면 다양성 표본 또는 계층 탐색을 선택하세요.</p>

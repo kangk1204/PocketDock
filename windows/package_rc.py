@@ -9,7 +9,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DIST = ROOT / "dist" / "PocketDock-v0.3.0-rc.2"
+DIST = ROOT / "dist" / "PocketDock-v0.3.0-rc.3"
 LICENSES = [
     "windows/Go-LICENSE.txt",
     "windows/uv-LICENSE.txt",
@@ -76,7 +76,8 @@ def build():
                 archive.write(DIST / rel, rel)
             archive.write(ROOT / "windows/uv.exe", "tools/uv.exe")
         with zipfile.ZipFile(folder / "payload.zip") as check:
-            assert check.testzip() is None and "static/help.html" in check.namelist()
+            assert check.testzip() is None
+            assert {"static/help.html", "static/pocket-review.js", "pocket_review.py"} <= set(check.namelist())
             assert not any(
                 name.startswith("data/") or name.endswith(".sqlite")
                 for name in check.namelist()

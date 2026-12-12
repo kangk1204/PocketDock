@@ -1,21 +1,20 @@
 """Compare actual Vina runs for one ligand and preserve its best completed pose."""
 
-from collections import Counter, defaultdict
-from contextlib import closing
 import csv
 import json
-from pathlib import Path
 import shutil
 import subprocess
+from collections import Counter, defaultdict
+from contextlib import closing
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import gemmi
 import requests
 
 from catalog import connect
-from pose_rmsd import pose_dispersion
 from docking import dock_site, finish, prepare_receptor, state
-from structures import coordinates, site_geometry
+from pose_rmsd import pose_dispersion
 from quality import (
     Excluded,
     catalog_check,
@@ -23,6 +22,7 @@ from quality import (
     prepared_environment,
     select_poses,
 )
+from structures import coordinates, site_geometry
 
 QUICK_SUCCESSES = 3
 QUICK_TRIES = 48
@@ -298,6 +298,7 @@ def screen(folder, req, diameter, *, candidate_rows=None, batch_progress=None):
                             "pocket_id": row["id"],
                             "structure": pdb,
                             "selection": geo["selection"],
+                            "vina": result["vina"],
                             "pose": pose,
                             "source": "original",
                         }

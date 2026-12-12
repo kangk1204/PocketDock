@@ -344,6 +344,7 @@ function updateLaunch() {
     !$("padding").checkValidity();
 }
 function clearSite() {
+  showPocketReview();
   $("metricLabel").textContent = "HOTPocket 점수";
   selected = null;
   geo = null;
@@ -421,6 +422,7 @@ async function choosePocket(index) {
     const value = await api("/api/geometry/" + target.acc + "/" + row.id);
     if (stamp !== generation) return;
     geo = value;
+    showPocketReview(target.acc, row.id);
     $("mResidues").textContent = geo.selection.length + "개";
     const observed = row.method === "BioLiP2";
     $("metricLabel").textContent = observed ? "관찰 리간드" : "HOTPocket 점수";
@@ -511,7 +513,7 @@ async function chooseTarget(row, preferred, restoring = false) {
   clearDisplay();
   $("matches").hidden = true;
   $("search").value = row.genes.split(" ")[0] || row.acc;
-  $("targetNote").textContent = row.acc + " · " + row.name;
+  $("targetNote").textContent = (row.pdb && preferred ? "PDB " + row.pdb.toUpperCase() + " · " : "") + row.acc + " · " + row.name;
   $("pocket").replaceChildren();
   $("pocket").disabled = true;
   $("struc").replaceChildren();
@@ -542,6 +544,8 @@ async function chooseTarget(row, preferred, restoring = false) {
       0,
       items.findIndex((s) => s.sid === preferred),
     );
+    if (preferred && row.pdb && items[i]?.sid !== preferred)
+      throw Error("검색한 PDB 구조를 찾지 못했습니다.");
     $("struc").selectedIndex = i;
     await chooseStructure(i);
   } catch (e) {
@@ -581,7 +585,14 @@ $("search").oninput = () => {
       for (const r of rows) {
         const b = el("button", r.genes.split(" ")[0] + " · " + r.acc);
         b.append(el("div", r.name, "note"));
-        b.onclick = () => chooseTarget(r);
+        if (r.pdb) b.prepend("PDB " + r.pdb.toUpperCase() + " · ");
+        b.onclick = () => {
+          if (r.pdb) {
+            $("runMode").value = "manual";
+            $("advanced").open = true;
+          }
+          chooseTarget(r, r.pdb);
+        };
         $("matches").append(b);
       }
       if (!rows.length)
@@ -781,10 +792,43 @@ async function showInteractions(body, id, stamp, saved) {
       );
   }
 }
+function setupBox(options) {
+  const button = $("boxToggle");
+  button.hidden = true;
+  button.onclick = null;
+  button.setAttribute("aria-pressed", "false");
+  const axes = ["x", "y", "z"];
+  if (!options || axes.some(a => !Number.isFinite(options["center_" + a]) ||
+      !Number.isFinite(options["size_" + a]) || options["size_" + a] <= 0)) return;
+  const dimensions = axes.map(a => options["size_" + a].toFixed(1)).join(" × ") + " Å";
+  button.textContent = "탐색 범위 보기 · " + dimensions;
+  button.hidden = false;
+  button.onclick = () => {
+    const visible = button.getAttribute("aria-pressed") !== "true";
+    button.setAttribute("aria-pressed", String(visible));
+    button.textContent = (visible ? "탐색 범위 숨기기 · " : "탐색 범위 보기 · ") + dimensions;
+    bestViewer.removeAllShapes();
+    if (visible) {
+      const corners = Array.from({length:8}, (_, i) => Object.fromEntries(axes.map((a,j) =>
+        [a, options["center_" + a] + (i & (1 << j) ? 0.5 : -0.5) * options["size_" + a]])));
+      corners.forEach((start, i) => {
+        for (const step of [1,2,4]) if (!(i & step))
+          bestViewer.addLine({start, end:corners[i + step], color:"#90ddff"});
+      });
+      bestViewer.zoomTo({model:0});
+    } else {
+      bestViewer.zoomTo({model:1});
+      bestViewer.zoom(0.55);
+    }
+    bestViewer.render();
+  };
+}
 function drawSavedView(data) {
   $("bestStage").hidden = false;
   if (!bestViewer) bestViewer = createStructureViewer("bestViewer");
   bestViewer.removeAllModels();
+  bestViewer.removeAllShapes();
+  setupBox(data.vina);
   const receptor = bestViewer.addModel(data.structure, "pdb");
   receptor.setStyle({}, { cartoon: { color: "#72c7b7" } });
   const site = {
@@ -890,6 +934,7 @@ async function showRepresentative(id, stamp, record, job) {
         String(button.dataset.pocket === String(row.id)),
       );
     }
+    $("boxToggle").hidden = true;
     $("bestStage").hidden = true;
     caption.textContent = name + " · 좌표 로딩 중…";
     try {
@@ -899,7 +944,7 @@ async function showRepresentative(id, stamp, record, job) {
       if (!current()) return;
       if (data.pocket_id !== row.id)
         throw Error("선택한 후보와 좌표가 일치하지 않습니다.");
-      drawSavedView(data);
+      drawSavedView({...data, vina: data.vina ?? (row.id === w.id && data.source === "original" ? info.vina : null)});
       const description =
         data.source === "catalog"
           ? "포켓 위치 · 이전 실행의 리간드 좌표 미보관"
@@ -909,6 +954,7 @@ async function showRepresentative(id, stamp, record, job) {
       caption.textContent = name + " · " + description;
     } catch (error) {
       if (!current()) return;
+      $("boxToggle").hidden = true;
       $("bestStage").hidden = true;
       caption.textContent =
         name + " · 구조를 표시할 수 없습니다. 행을 눌러 다시 시도하세요.";
@@ -967,6 +1013,7 @@ async function observe(id) {
   const body = $("resultBody");
   const record = records.find((r) => r.id === id);
   body.replaceChildren(el("p", "저장된 실행 확인 중…"));
+  $("boxToggle").hidden = true;
   bestViewer?.removeAllModels();
   if (poseModel && viewer) {
     viewer.removeModel(poseModel);
@@ -1111,6 +1158,7 @@ async function observe(id) {
     body.append(el("p", [view.accession, view.sid.toUpperCase(), "포켓 #" + view.pocket_id, "저장 포즈 1"].join(" · "), "note"));
   } catch (e) {
     if (stamp === resultVersion) {
+      $("boxToggle").hidden = true;
       $("bestStage").hidden = true;
       if (
         !received &&

@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 import subprocess
 import sys
 import uuid
@@ -24,6 +25,7 @@ import library_runs
 from catalog import DB, ROOT, connect
 from docking import JOBS, parse_sdf, parse_smiles, state, vina_percent
 from interactions import contact_report
+from pocket_review import review
 from pose_rmsd import first_pose_sdf, pose_dispersion
 from runtime_paths import VERSION
 from structures import matches, model, site_geometry
@@ -94,6 +96,13 @@ def search(q: str = Query(min_length=1, max_length=100)):
     if not term:
         return []
     with closing(connect()) as db:
+        hits = []
+        if re.fullmatch(r"[1-9][a-zA-Z0-9]{3}", term):
+            hits = [dict(r) for r in db.execute(
+                """SELECT p.acc,p.genes,p.name,s.sid AS pdb FROM structures s
+                   JOIN proteins p ON p.acc=s.acc WHERE s.kind='PDB' AND s.sid=?
+                   ORDER BY p.acc""", (term.lower(),)
+            )]
         # instr() treats user text literally, including wildcard characters.
         rows = db.execute(
             """
@@ -107,7 +116,7 @@ def search(q: str = Query(min_length=1, max_length=100)):
         """,
             [term] * 8,
         )
-        return [dict(r) for r in rows]
+        return hits + [dict(r) for r in rows]
 
 
 @app.get("/api/structures/{accession}")
@@ -165,6 +174,15 @@ def pocket_row(accession, pocket):
 @app.get("/api/geometry/{accession}/{pocket}")
 def geometry(accession: str, pocket: int):
     return site_geometry(pocket_row(accession, pocket), accession)[0]
+
+
+@app.get("/api/review/{accession}/{pocket}")
+def pocket_review(accession: str, pocket: int):
+    row = pocket_row(accession, pocket)
+    resmap, targets, _, _, ligands = model(row["kind"], row["sid"])
+    if not matches(row, resmap, targets, accession, ligands):
+        raise HTTPException(404, "이 단백질의 포켓 잔기를 확인할 수 없습니다.")
+    return review(row, accession)
 
 
 class Run(BaseModel):
@@ -356,7 +374,7 @@ def saved_view(job: uuid.UUID):
         raise HTTPException(409, "저장한 구조와 실행 조건이 일치하지 않습니다.")
     return {"job": job.hex, "accession": req["accession"], "sid": site["sid"],
             "pocket_id": site["id"], "structure": protein, "selection": info["geometry"]["selection"],
-            "pose_sdf": first_pose_sdf(pose)}
+            "vina": info.get("vina"), "pose_sdf": first_pose_sdf(pose)}
 
 
 @app.get("/api/jobs/{job}/candidates/{pocket}/view")
@@ -382,6 +400,7 @@ def candidate_view(job: uuid.UUID, pocket: int):
             "pocket_id": pocket,
             "structure": job_file(job, "structure.pdb").read_text(),
             "selection": info["geometry"]["selection"],
+            "vina": info.get("vina"),
             "pose": pose,
             "pose_sdf": first_pose_sdf(pose),
             "source": "original",

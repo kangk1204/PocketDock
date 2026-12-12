@@ -6,6 +6,10 @@
 
 In **워크벤치** (Workbench), open **실행 기록** (Run history) and choose your run. A **pose** is the predicted position and orientation of the compound in a protein pocket. Check the protein and pocket IDs before comparing poses.
 
+If you already know the four-character PDB ID, search for it in Workbench or choose **직접 검색** (Direct search) in Library. Select the matching human protein and confirm the pocket number. Search covers the local HOTPocket catalog.
+
+Expand **구조와 포켓** (Structure and pocket) to check the selected residues and any missing coordinates. In Workbench results, **탐색 범위 보기** (Show search box) draws the saved search region around the protein when available.
+
 ## A panel of compounds
 
 1. Open **라이브러리** (Library) → **실행 기록과 분석** (Runs and analysis). Select your run.

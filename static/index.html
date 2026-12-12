@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>PocketDock · 단백질 도킹</title>
     <link rel="stylesheet" href="/static/style.css" />
+    <script defer src="/static/pocket-review.js"></script>
     <script defer src="/static/vendor/3Dmol-min.js"></script>
     <script defer src="/static/viewer.js"></script>
     <script defer src="/static/app.js"></script>
@@ -56,7 +57,7 @@
               id="search"
               type="search"
               autocomplete="off"
-              placeholder="단백질 이름, 유전자 또는 UniProt ID"
+              placeholder="단백질명, 유전자, UniProt 또는 PDB ID"
             />
           </div>
           <div id="matches" class="matches" hidden></div>
@@ -185,6 +186,7 @@
                 <h2>선택한 포켓</h2>
                 <span id="method" class="method">—</span>
               </div>
+              <details id="pocketReview" hidden></details>
               <div id="pocketDetails" class="note">
                 포켓을 선택하면 잔기와 중심 좌표가 표시됩니다.
               </div>
@@ -196,6 +198,7 @@
       <section class="card results" id="results" tabindex="-1" hidden>
         <h2>도킹 결과</h2>
         <div id="resultBody" aria-live="polite"></div>
+        <button type="button" class="textbtn" id="boxToggle" aria-pressed="false" hidden>탐색 범위 보기</button>
         <div id="bestStage" class="stage" hidden>
           <div id="bestViewer"></div>
         </div>

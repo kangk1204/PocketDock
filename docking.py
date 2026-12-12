@@ -262,12 +262,16 @@ def finish(folder, manifest, **summary):
         json.dumps(manifest, indent=2, ensure_ascii=False)
     )
     with ZipFile(folder / "result.zip", "w", ZIP_DEFLATED) as z:
+        hashes = []
         for p in sorted(folder.iterdir()):
             if (
                 p.suffix in (".smi", ".sdf", ".pdbqt", ".pdb", ".log", ".conf", ".csv")
                 or p.name == "result.json"
             ):
-                z.write(p, p.name)
+                content = p.read_bytes()
+                z.writestr(p.name, content)
+                hashes.append(f"{hashlib.sha256(content).hexdigest()}  {p.name}\n")
+        z.writestr("SHA256SUMS.txt", "".join(hashes))
     state(
         folder,
         "complete",

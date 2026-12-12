@@ -881,3 +881,11 @@ input, select, textarea { font-size: 16px; }
   .navwrap .tab { font-size: clamp(12px,3.3vw,14px); padding: 0; }
   #runCount { display:none; }
 }
+
+#pocketReview { margin: 14px 0; padding: 12px 15px; border-radius: 10px; background: #eff6f3; color: #21453e; font-size: 14px; overflow-wrap: anywhere; }
+#pocketReview summary { cursor: pointer; font-weight: 700; }
+#pocketReview dl { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 6px 14px; margin: 12px 0; }
+#pocketReview dd { text-align: right; margin: 0; font-variant-numeric: tabular-nums; }
+#pocketReview p { color: #863a1a; margin: 6px 0; }
+#pocketReview small { display: block; color: #48605c; line-height: 1.6; }
+#boxToggle { margin: 10px 0; }
