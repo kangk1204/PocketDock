@@ -51,7 +51,9 @@ def progress_text(done, total, elapsed, idle):
     amount = f"{done / 1e6:.2f} MB"
     if total and total >= done:
         percentage = 100 if done == total else min(99.9, 100 * done / total)
-        amount = f"{percentage:.1f}%  {amount} / {total / 1e6:.2f} MB"
+        filled = 10 * done // total
+        bar = "#" * filled + "-" * (10 - filled)
+        amount = f"[{bar}] {percentage:.1f}%  {amount} / {total / 1e6:.2f} MB"
     if idle >= 12:
         return f"{amount} · {duration(idle)} 동안 새 데이터 대기 중"
     if not done or elapsed <= 0:
@@ -83,7 +85,7 @@ def monitor(label):
             else:
                 done, total, last = current
                 message = progress_text(done, total, now - start, now - last)
-            print("  " + message, flush=True)
+            print(f"{label} · {message}", flush=True)
 
     print(label, flush=True)
     thread = threading.Thread(target=report, daemon=True)
@@ -121,10 +123,11 @@ def receive(url, path, *, checksum=None, headers=None, label=None):
                 with monitor(f"{label} · {path.name} 다운로드") as update:
                     update(0)
                     size = download_stream(url, headers, temp, update)
-                print(f"  {size / 1e6:.2f} MB 수신 · 파일 확인 중", flush=True)
+                with monitor(f"  {path.name} · {size / 1e6:.2f} MB 수신 · 파일 확인 중"):
+                    verify(temp, path.suffix, checksum)
             else:
                 download_stream(url, headers, temp, None)
-            verify(temp, path.suffix, checksum)
+                verify(temp, path.suffix, checksum)
             temp.replace(path)
             if label:
                 print(f"  100% · {path.name} 저장 완료", flush=True)

@@ -52,13 +52,27 @@ class ReleaseTests(unittest.TestCase):
 
     def test_progress_uses_measured_rate_and_omits_unknown_eta(self):
         text = downloads.progress_text(1_000_000, 4_000_000, 2, 0)
-        for part in ("25.0%", "0.50 MB/s", "약 6초 남음"):
+        for part in ("[##--------]", "25.0%", "0.50 MB/s", "약 6초 남음"):
             self.assertIn(part, text)
         unknown = downloads.progress_text(1_000_000, None, 2, 0)
         self.assertNotIn("%", unknown)
+        self.assertNotIn("[", unknown)
+        self.assertIn("[##########]", downloads.progress_text(10, 10, 2, 0))
         self.assertNotIn("남음", unknown)
         self.assertIn("대기", downloads.progress_text(0, None, 15, 15))
         self.assertNotIn("100.0%", downloads.progress_text(9999, 10000, 2, 0))
+
+    def test_progress_keeps_label_while_waiting(self):
+        import threading
+
+        reported = threading.Event()
+        def capture(message, **kwargs):
+            if "검증 중 · " in message and "경과" in message:
+                reported.set()
+
+        with patch("downloads.print", side_effect=capture):
+            with downloads.monitor("검증 중"):
+                self.assertTrue(reported.wait(6))
 
     def test_progress_ignores_encoded_transfer_length(self):
         from unittest.mock import Mock
