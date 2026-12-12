@@ -4,7 +4,7 @@ import re
 import subprocess
 import sys
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from evaluation_queue import EvaluationQueue
 from contextlib import asynccontextmanager, closing
 from functools import lru_cache
 from pathlib import Path
@@ -32,8 +32,9 @@ from pose_rmsd import first_pose_sdf, pose_dispersion
 from runtime_paths import VERSION
 from structures import matches, model, site_geometry
 
-queue = ThreadPoolExecutor(max_workers=1)
-slots = BoundedSemaphore(6)
+QUEUE_CAPACITY = 6
+queue = EvaluationQueue()
+slots = BoundedSemaphore(QUEUE_CAPACITY)
 jobs_lock = RLock()
 pending = {}
 
@@ -75,6 +76,39 @@ def remote_error(request, error):
 @app.exception_handler(ValueError)
 def invalid(request, error):
     return JSONResponse({"detail": str(error)}, status_code=422)
+
+
+@app.get("/api/queue")
+def evaluations():
+    items = []
+    for kind, job, running in queue.snapshot():
+        if kind == "library":
+            with library_runs.database() as db:
+                db.execute("BEGIN")
+                record = db.execute("SELECT * FROM runs WHERE id=?", (job,)).fetchone()
+                req = json.loads(record["request"])
+                progress = library_runs.panel_progress(db, record, req)
+            detail = library_api.CATEGORIES[req["category"]]
+            detail += " · " + {"full": "전수", "diverse": "다양성", "hierarchy": "계층"}[req["strategy"]]
+            stopping = bool(record["stop"])
+        else:
+            folder = JOBS / job
+            req = json.loads((folder / "request.json").read_text())
+            record = json.loads((folder / "state.json").read_text())
+            detail = projects.ligand_label(req)
+            progress = {}
+            stopping = (folder / "cancel").exists()
+        if record["status"] not in ("running", "queued"):
+            continue
+        acc = req["accession"]
+        items.append(dict(kind=kind, id=job, acc=acc, detail=detail, running=running,
+                          stopping=stopping, step=record["step"], **progress))
+    if items:
+        with closing(connect()) as db:
+            for item in items:
+                row = db.execute("SELECT genes FROM proteins WHERE acc=?", (item["acc"],)).fetchone()
+                item["gene"] = (row[0] if row else None) or item["acc"]
+    return {"items": items, "capacity": QUEUE_CAPACITY}
 
 
 @app.get("/api/health")
@@ -286,7 +320,7 @@ def submit(req: Run):
                 507, "서버에 작업을 저장할 수 없습니다. 저장 공간과 권한을 확인하세요."
             ) from error
         try:
-            task = queue.submit(worker, folder, req.mode)
+            task = queue.submit("workbench", folder.name, worker, folder, req.mode)
         except RuntimeError:
             slots.release()
             state(folder, "failed", "작업을 시작하지 못했습니다. 다시 실행하세요.")
@@ -354,9 +388,14 @@ def coverage(accession: str):
 @app.post("/api/jobs/{job}/cancel")
 def cancel(job: uuid.UUID):
     req = json.loads(job_file(job, "request.json").read_text())
-    if req.get("mode", "manual") == "manual":
-        raise HTTPException(409, "개별 도킹 실행입니다.")
     with jobs_lock:
+        if req.get("mode", "manual") == "manual":
+            task = pending.get(job.hex)
+            if task and task.cancel():
+                state(JOBS / job.hex, "cancelled", "대기 중인 작업을 중단했습니다.")
+            elif status(job)["status"] != "cancelled":
+                raise HTTPException(409, "이미 시작된 개별 도킹은 대기열에서 취소할 수 없습니다.")
+            return {"requested": True}
         if status(job)["status"] in ("queued", "running"):
             folder = JOBS / job.hex
             (folder / "cancel").touch()

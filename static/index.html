@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>PocketDock · 단백질 도킹</title>
     <link rel="stylesheet" href="/static/style.css" />
+    <script defer src="/static/evaluation-queue.js"></script>
     <script defer src="/static/pocket-review.js"></script>
     <script defer src="/static/vendor/3Dmol-min.js"></script>
     <script defer src="/static/viewer.js"></script>
@@ -45,6 +46,7 @@
           >HOTPocket 문서 ↗</a
         >
       </div>
+      <details class="eval-queue" open hidden><summary>실행 대기열</summary><ol></ol><p></p></details>
       <div id="workspace" class="grid">
         <section class="card config">
           <div class="sectionTitle">
@@ -227,6 +229,8 @@
       aria-labelledby="progressTitle"
     >
       <h2 id="progressTitle" tabindex="-1" autofocus>도킹 진행 상황</h2>
+      <div class="eval-add" id="addEvaluation" hidden><button type="button">＋ 다음 평가 추가</button></div>
+      <details class="eval-queue" open hidden><summary>실행 대기열</summary><ol></ol><p></p></details>
       <div class="between">
         <strong id="progressStatus" role="status"></strong
         ><span id="elapsed" class="note"></span>

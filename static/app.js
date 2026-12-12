@@ -97,6 +97,8 @@ function showProgress(job, record) {
     job.status,
   );
   const panel = $("progressPanel");
+  $("addEvaluation").hidden = !["running","queued"].includes(job.status) || submitting;
+  evaluationQueue.watch(active ? record.id : null);
   if (active && !panel.open) {
     cancelState = "";
     $("stopNote").hidden = true;
@@ -187,15 +189,17 @@ function showProgress(job, record) {
     $("progressEvents").replaceChildren(...log);
   }
   const canStop =
-    ["auto", "all"].includes(record.mode) &&
-    ["queued", "running"].includes(job.status);
+    job.status === "queued" || (["auto", "all"].includes(record.mode) && job.status === "running");
+  $("stopConfirm").querySelector("p").textContent = job.status === "queued"
+    ? "대기 중인 작업을 취소할까요?"
+    : "비교를 중단할까요? 이미 계산 중인 후보는 마친 뒤 중단합니다.";
   $("stopJob").hidden = !canStop || cancelState === "confirm";
   $("stopJob").disabled = stopping || cancelState === "sending";
   $("stopJob").textContent = stopping
     ? "중단 요청됨"
     : cancelState === "sending"
       ? "중단 요청 중…"
-      : "비교 중단";
+      : job.status === "queued" ? "대기 취소" : "비교 중단";
   $("stopConfirm").hidden = !canStop || stopping || cancelState !== "confirm";
   if (!active || stopping) $("stopNote").hidden = true;
   $("openResult").hidden = active;
@@ -208,6 +212,18 @@ function showProgress(job, record) {
   else modeInfo();
 }
 const progressPanel = $("progressPanel");
+$("addEvaluation").onclick = () => {
+  if (submitting || !runId) return;
+  busy = false;
+  resetResults();
+  cancelState = "";
+  historyTab(false);
+  modeInfo();
+  evaluationQueue.watch(null);
+  history.replaceState(null, "", "/");
+  $("workspace").scrollIntoView({block:"start"});
+  $("message").textContent = "이전 작업은 계속 진행됩니다. 조건을 바꾸고 실행하면 대기열에 추가됩니다.";
+};
 progressPanel.addEventListener("cancel", (event) => {
   if (progressPanel.dataset.active === "true") event.preventDefault();
 });

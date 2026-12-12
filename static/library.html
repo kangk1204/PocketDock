@@ -7,6 +7,7 @@
     <link rel="stylesheet" href="/static/style.css" />
     <link rel="stylesheet" href="/static/library.css" />
     <link rel="stylesheet" href="/static/pose.css" />
+    <script defer src="/static/evaluation-queue.js"></script>
     <script defer src="/static/pocket-review.js"></script>
     <script defer src="/static/library-pose.js"></script>
     <script defer src="/static/library-help.js"></script>
@@ -44,6 +45,7 @@
           <button id="useRelease" class="textbtn" hidden>최신 패널 열기</button>
         </div>
       </div>
+      <details class="eval-queue" open hidden><summary>실행 대기열</summary><ol></ol><p></p></details>
       <section class="card libcard" id="libraryRecovery" hidden>
         <h2>연구팀 화합물 목록 불러오기</h2>
         <p>연구팀 Notion 2장의 <b>② 화합물 목록 다운로드</b>에서 받은 <b>PocketDock-Library-20261211.zip</b>을 그대로 선택하세요. 압축을 풀 필요가 없습니다.</p>
@@ -467,6 +469,8 @@
     </main>
     <dialog id="batchDialog" class="run-progress" aria-labelledby="progressTitle">
       <h2 id="progressTitle" tabindex="-1" autofocus>패널 도킹 진행 상황</h2>
+      <div class="eval-add" id="addEvaluation" hidden><button type="button">＋ 다음 평가 추가</button></div>
+      <details class="eval-queue" open hidden><summary>실행 대기열</summary><ol></ol><p></p></details>
       <p id="batchContext" class="note"></p>
       <div id="dialogProgress"></div>
       <div class="batch-dialog-actions">

@@ -131,7 +131,7 @@ def register(app, queue, slots):
         if not slots.acquire(blocking=False):
             raise HTTPException(429, "작업 대기열이 가득 찼습니다.")
         try:
-            task = queue.submit(runs.run, job)
+            task = queue.submit("library", job, runs.run, job)
             task.add_done_callback(lambda _: slots.release())
         except RuntimeError:
             slots.release()
@@ -497,12 +497,16 @@ def register(app, queue, slots):
 
     @router.post("/runs/{job}/pause")
     def pause(job: uuid.UUID):
-        require(job)
-        with runs.database() as db:
-            db.execute(
-                "UPDATE runs SET stop=1 WHERE id=? AND status IN ('running','queued')",
-                (job.hex,),
-            )
+        with lock:
+            require(job)
+            if queue.cancel_waiting("library", job.hex):
+                runs.transition(job.hex, "paused", "대기열에서 제외 · 재개 가능")
+                return {"ok": True}
+            with runs.database() as db:
+                db.execute(
+                    "UPDATE runs SET stop=1 WHERE id=? AND status IN ('running','queued')",
+                    (job.hex,),
+                )
         return {"ok": True}
 
     @router.post("/runs/{job}/resume")

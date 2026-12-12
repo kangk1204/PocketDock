@@ -14,6 +14,54 @@ import app
 
 
 class SubmissionTests(TestCase):
+    def test_shared_queue_fifo_cancel_and_resume_at_tail(self):
+        from threading import Event
+
+        queue = app.EvaluationQueue()
+        gate, started = Event(), Event()
+        order = []
+
+        def first():
+            started.set()
+            gate.wait(5)
+            order.append("first")
+
+        try:
+            queue.submit("workbench", "first", first)
+            self.assertTrue(started.wait(2))
+            panel = queue.submit("library", "panel", order.append, "cancelled")
+            queue.submit("workbench", "second", order.append, "second")
+            self.assertFalse(queue.cancel_waiting("workbench", "first"))
+            self.assertTrue(queue.cancel_waiting("library", "panel"))
+            self.assertTrue(panel.cancelled())
+            queue.submit("library", "panel", order.append, "resumed")
+            self.assertEqual(queue.snapshot(), [
+                ("workbench", "first", True),
+                ("workbench", "second", False),
+                ("library", "panel", False),
+            ])
+        finally:
+            gate.set()
+            queue.shutdown()
+        self.assertEqual(order, ["first", "second", "resumed"])
+        self.assertEqual(queue.snapshot(), [])
+
+    def test_manual_queue_cancellation_releases_the_slot(self):
+        req = app.Run(request_id=uuid4(), accession="P00533", pocket=1,
+                      mode="manual", format="smiles", ligand="CCO")
+        queue = Mock()
+        queue.submit.return_value = Future()
+        with (
+            TemporaryDirectory() as tmp,
+            patch.multiple(app, JOBS=Path(tmp), queue=queue, slots=BoundedSemaphore(1), pending={}),
+            patch.object(app, "geometry"),
+        ):
+            app.submit(req)
+            app.cancel(req.request_id)
+            app.cancel(req.request_id)
+            self.assertEqual(app.status(req.request_id)["status"], "cancelled")
+            self.assertTrue(app.slots.acquire(blocking=False))
+
     def test_concurrent_retries_and_cancellation(self):
         request = app.Run(
             request_id=uuid4(),

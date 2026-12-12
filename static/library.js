@@ -997,6 +997,9 @@ function closePausePrompt(focusId) {
 }
 function renderRunControls() {
   const s = displayedRun;
+  setText("pauseExplanation", s.status === "queued"
+    ? "대기열에서 이 작업을 뺍니다. 재개하면 대기열 맨 뒤에 추가됩니다."
+    : "계산 중인 화합물이 있으면 마친 뒤 멈춥니다. 완료된 결과는 저장되며, 재개하면 남은 화합물부터 계산합니다.");
   const canPause = ["queued", "running"].includes(s.status) && !panelFinalizing(s);
   const sending = !!job && pauseInFlight === job;
   for (const id of ["pauseBatch", "bannerPause"]) {
@@ -1012,6 +1015,9 @@ function renderRunControls() {
 }
 function renderProgress(s) {
   displayedRun = s;
+  const scheduled = ["queued","running"].includes(s.status);
+  $("addEvaluation").hidden = !scheduled || submitting;
+  evaluationQueue.watch(scheduled ? job : null);
   const active = ["loading", "submitting", "queued", "running"].includes(s.status);
   const hasCounts = Number.isInteger(s.processed) && s.target > 0;
   const history = $("libHistory");
@@ -1127,6 +1133,16 @@ bannerSize.observe($("availablePanel"));
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && !job && !submitting && $("batchNotice").hidden) loadHistory().catch(error);
 });
+$("addEvaluation").onclick = () => {
+  if (submitting || !job || !busy) return;
+  dialog.close("add");
+  evaluationQueue.watch(null);
+  selectRun(null).catch(error);
+  showPane("libForm");
+  history.replaceState(null, "", "/library");
+  estimate();
+  $("libForm").scrollIntoView({block:"start"});
+};
 $("foldBatch").onclick = () => dialog.close();
 $("batchResults").onclick = () => dialog.close("results");
 dialog.addEventListener("cancel", (event) => {
@@ -1143,7 +1159,7 @@ dialog.addEventListener("close", () => {
     showPane("analysis");
     $("batchOutput").focus({ preventScroll: true });
     $("batchOutput").scrollIntoView({ block: "start" });
-  } else $("openBatchProgress").focus();
+  } else if (dialog.returnValue !== "add") $("openBatchProgress").focus();
 });
 function extendRun(group) {
   if (!busy && !submitting && lastRequest)
