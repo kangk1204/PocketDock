@@ -1,0 +1,393 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>라이브러리 · PocketDock</title>
+    <link rel="stylesheet" href="/static/style.css" />
+    <link rel="stylesheet" href="/static/library.css" />
+    <script defer src="/static/library-pose.js"></script>
+    <script defer src="/static/library-help.js"></script>
+    <script defer src="/static/library.js"></script>
+  </head>
+  <body class="library-page">
+    <header>
+      <div class="navwrap">
+        <a class="brand" href="/"><span class="logo">⬡</span>PocketDock</a>
+        <nav aria-label="주 메뉴">
+          <a class="tab library-nav" href="/">워크벤치</a
+          ><a
+            href="/library"
+            class="tab library-nav current"
+            aria-current="page"
+            >라이브러리</a
+          ><a class="tab library-nav" href="/#history">실행 기록</a>
+        </nav>
+        <span class="engine">AutoDock Vina <b>1.2.7</b></span>
+      </div>
+    </header>
+    <main id="libraryMain">
+      <div class="library-heading">
+        <div>
+          <h1 data-help="재고 기록이 있는 화합물을 골라 패널 단위로 도킹합니다.">화합물 라이브러리</h1>
+          <div id="releaseInfo" hidden>
+            <span id="catalogCount" data-help="공급사 제품에서 재고 표기를 확인한 고유 화합물 수입니다."></span>
+            <span class="release-version" data-help="현재 화합물 목록과 패널을 만든 데이터 버전입니다.">릴리스 <code id="releaseVersion"></code></span>
+          </div>
+          <p id="catalogUpdate" class="note" role="status" hidden></p>
+          <button id="useRelease" class="textbtn" hidden>최신 패널 열기</button>
+        </div>
+      </div>
+      <section id="batchNotice" class="run-banner" aria-label="선택한 패널 도킹" hidden>
+        <div>
+          <strong id="batchNoticeText" role="status"></strong>
+          <span id="batchNoticeStep" class="note"></span>
+        </div>
+        <div class="banner-actions">
+          <button id="openBatchProgress" type="button" class="primary" aria-haspopup="dialog" aria-controls="batchDialog">진행 상황 보기</button>
+          <button id="bannerPause" type="button" class="run-control pause-control" aria-haspopup="dialog" aria-controls="batchDialog" hidden>도킹 일시 중단</button>
+          <button id="bannerResume" type="button" class="run-control resume-control" aria-haspopup="dialog" aria-controls="batchDialog" hidden>도킹 재개</button>
+        </div>
+        <span id="batchNoticeEta" class="banner-eta" hidden></span>
+        <progress id="noticeProgress" aria-label="패널 전체 처리율" max="1" hidden></progress>
+      </section>
+      <section id="availablePanel" class="run-banner" aria-label="진행 중인 패널 도킹" hidden>
+        <div>
+          <strong id="availableStatus"></strong>
+          <span id="availableStep" class="note"></span>
+        </div>
+        <select id="availableRuns" aria-label="진행 중인 실행 선택" hidden></select>
+        <div class="banner-actions">
+          <button id="trackPanel" type="button" class="primary" aria-haspopup="dialog" aria-controls="batchDialog">진행 상황 보기</button>
+          <button id="availablePause" type="button" class="run-control pause-control" aria-haspopup="dialog" aria-controls="batchDialog">도킹 일시 중단</button>
+        </div>
+        <span id="availableEta" class="banner-eta" hidden></span>
+      </section>
+      <div id="libError" class="error" role="alert"></div>
+      <form id="libForm">
+        <div class="lib-grid">
+          <section class="card libcard">
+            <h2 data-help="구매 근거가 있는 화합물 중 도킹에 쓸 후보를 고릅니다.">구매 가능 패널</h2>
+            <fieldset id="libSetup" class="lib-controls" aria-label="구매 가능 패널 설정">
+              <label for="category" data-help="천연물, 피부 국소 의약품 등 탐색할 화합물 집합을 고릅니다.">카테고리</label
+              ><select id="category"></select>
+              <div class="fields">
+                <div>
+                  <label for="profile" data-help="물성과 독성 시험 기록을 기준으로 화합물을 얼마나 엄격하게 거를지 정합니다.">필터 강도</label
+                  ><select id="profile"></select>
+                </div>
+                <div>
+                  <label for="size" data-help="필터를 통과한 화합물 중 패널에 담을 최대 개수입니다.">패널 크기</label
+                  ><select id="size">
+                    <option value="10">10종</option>
+                    <option value="500" selected>500종</option>
+                    <option value="5000">5,000종</option>
+                  </select>
+                </div>
+              </div>
+            </fieldset>
+            <div id="libStats" role="status" aria-live="polite" aria-atomic="true">
+              <dl class="panel-stats">
+                <div><dt data-help="선택한 카테고리에 속한 화합물의 필터 적용 전 개수입니다.">카테고리 전체</dt><dd id="categoryCount">—</dd></div>
+                <div><dt data-help="현재 필터 기준을 모두 만족하는 화합물 수입니다.">필터 통과</dt><dd id="eligibleCount">—</dd></div>
+                <div class="panel-count"><dt data-help="필터를 통과한 화합물 중 이번 패널에 실제로 담긴 수입니다.">선택 패널</dt><dd id="panelCount">—</dd></div>
+                <div><dt data-help="곁가지를 제외한 분자의 중심 구조가 패널에 몇 종류 있는지 나타냅니다.">패널 내 골격</dt><dd id="scaffoldCount">—</dd></div>
+                <div><dt data-help="분자 구조 지문이 비슷한 화합물의 묶음입니다. 패널이 대표하는 수와 필터 통과 집합의 전체 수를 표시합니다.">구조 군집</dt><dd id="structureCoverage">—</dd></div>
+                <div><dt data-help="수소결합 등 기능기가 분자 안에서 몇 개의 결합을 사이에 두고 놓이는지로 묶었습니다. 패널과 통과 집합의 군집 수입니다.">2D 파마코포어 군집</dt><dd id="pharmCoverage">—</dd></div>
+              </dl>
+              <p class="note" id="diversityNote"></p>
+            </div>
+            <details>
+              <summary data-help="현재 필터의 기준값과 사유별 제외 화합물 수를 확인합니다.">필터 기준과 제외 사유</summary>
+              <p id="thresholds"></p>
+              <p id="filterReasons"></p>
+              <p class="note">
+                재고 근거는 SKU별 확인 시점의 기록입니다. 제품 링크에서 공급
+                가능한 포장·수량을 확인하세요. Ames와 피부 반응 자료는 구조가
+                일치한 시험 레이블이며 인체 안전 판정을 제공하지 않습니다.
+              </p>
+            </details>
+          </section>
+          <section class="card libcard">
+            <h2 data-help="결합 자세를 계산할 단백질과 그 안의 탐색 부위를 정합니다.">도킹 표적과 포켓</h2>
+            <fieldset id="libDockSetup" class="lib-controls" aria-label="도킹 표적과 탐색 설정">
+              <div class="fields site-fields">
+                <div>
+                  <label for="preset" data-help="화합물의 결합 자세를 살펴볼 사람 단백질을 고릅니다.">표적 단백질</label
+                  ><select id="preset">
+                    <option value="P00533:586547" data-structure="PDB/4zjv">
+                      EGFR
+                    </option>
+                    <option value="O60885:472324" data-structure="PDB/2oss">
+                      BRD4
+                    </option>
+                    <option value="P15090:2485376" data-structure="PDB/3p6d">
+                      FABP4
+                    </option>
+                    <option value="">직접 검색</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="siteMode" data-help="화합물마다 여러 포켓을 비교하거나 패널 전체에 같은 포켓을 사용합니다.">포켓 선택 방식</label>
+                  <select id="siteMode" aria-describedby="siteModeNote">
+                    <option value="auto" selected>여러 구조·포켓 자동 비교</option>
+                    <option value="single">단일 포켓 고정</option>
+                  </select>
+                </div>
+              </div>
+              <p class="note" id="siteModeNote">
+                화합물마다 품질을 통과한 후보를 최대 3개까지 비교해 대표 포즈를
+                선택합니다.
+              </p>
+              <div id="customTarget" hidden>
+                <label for="libProtein" data-help="단백질 이름, 유전자 기호 또는 UniProt ID로 표적을 찾습니다.">사람 단백질 검색</label
+                ><input
+                  id="libProtein"
+                  placeholder="단백질명 / UniProt"
+                /><select id="targetHits" aria-label="표적 선택"></select>
+              </div>
+              <div id="singleSiteControls" hidden>
+                <label for="structures" data-help="단일 포켓 도킹에 사용할 단백질의 3차원 구조입니다.">수용체 구조</label>
+                <select id="structures" aria-label="구조 선택"></select
+                ><label for="pockets" data-help="선택한 단백질 구조에서 화합물이 결합할 자세를 탐색하는 부위입니다.">결합 포켓</label
+                ><select id="pockets" aria-label="포켓 선택"></select>
+                <button id="recommendSite" type="button" class="textbtn">
+                  품질 통과 공통 포켓 자동 선택
+                </button>
+                <p id="siteReason" role="status"></p>
+              </div>
+              <div class="fields">
+                <div>
+                  <label for="strategy" data-help="전체를 도킹하거나, 다양한 구조를 뽑거나, 대표 화합물의 점수에 따라 다음 후보를 고릅니다.">탐색 방식</label
+                  ><select id="strategy">
+                    <option value="full">전수 도킹</option>
+                    <option value="hierarchy">계층 탐색</option>
+                    <option value="diverse">다양성 표본</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="intensity" data-help="값을 높이면 Vina가 각 화합물의 결합 자세를 더 깊이 탐색해 계산 시간이 늘어납니다.">탐색 강도</label
+                  ><input
+                    id="intensity"
+                    type="number"
+                    min="1"
+                    max="32"
+                    value="4"
+                    required
+                  />
+                </div>
+              </div>
+              <div class="fields">
+                <div>
+                  <label for="budget" data-help="계층 탐색이나 다양성 표본에서 실제로 도킹할 화합물 수의 상한입니다.">최대 화합물 수</label
+                  ><input
+                    id="budget"
+                    type="number"
+                    min="1"
+                    max="5000"
+                    value="150"
+                    required
+                  />
+                </div>
+                <div>
+                  <label for="branch" data-help="구조가 비슷한 화합물의 묶음입니다. 군집 하나를 고르면 그 안에서만 탐색합니다.">구조 군집</label
+                  ><select id="branch">
+                    <option value="">전체</option>
+                  </select>
+                </div>
+              </div>
+            </fieldset>
+            <p class="note" id="estimate"></p>
+            <button id="libLaunch" class="primary" type="submit" aria-haspopup="dialog" aria-controls="batchDialog" disabled>
+              패널 도킹 실행
+            </button>
+            <button id="launchProgress" class="primary" type="button" aria-haspopup="dialog" aria-controls="batchDialog" hidden>도킹 진행 상황 보기</button>
+          </section>
+        </div>
+      </form>
+      <section class="card libcard" id="members">
+        <div class="between">
+          <h2 data-help="패널에 포함된 화합물과 필터에서 제외된 화합물을 살펴봅니다.">화합물 목록</h2>
+          <select id="membership" aria-label="포함 또는 제외 목록">
+            <option value="false">포함된 화합물</option>
+            <option value="true">제외된 화합물</option>
+          </select>
+        </div>
+        <label for="lookup" data-help="화합물명, 공급사 품번(SKU), 구조 식별자(InChIKey)의 일부를 입력해 찾습니다.">이름·SKU·InChIKey 검색</label
+        ><input type="search" id="lookup" />
+        <nav class="member-navigation" aria-label="화합물 목록 페이지">
+          <span id="page" class="note" role="status"></span>
+          <div class="page-actions">
+            <button type="button" id="prev" disabled>이전 페이지</button>
+            <button type="button" id="next" disabled>다음 페이지</button>
+          </div>
+        </nav>
+        <div class="lib-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th data-help="화합물 이름을 누르면 구조와 물성, 재고 근거를 볼 수 있습니다.">화합물</th>
+                <th data-help="화합물을 판매하는 공급사와 주문에 사용하는 제품번호입니다.">조달처 · SKU</th>
+                <th data-help="공급사 제품 페이지의 재고 표기를 확인한 날짜입니다.">재고 기준일</th>
+                <th data-help="분자 구조로 추정한 합성 난이도입니다. 값이 낮을수록 합성이 쉬운 편입니다.">SA</th>
+                <th data-help="수용해도(mol/L)의 예측 로그값입니다. 높을수록 물에 잘 녹을 것으로 봅니다.">예측 logS</th>
+                <th data-help="QED는 0에서 1 사이의 값으로, 높을수록 알려진 경구 약물의 물성과 비슷합니다.">약물 유사도 QED</th>
+                <th data-help="패널 포함 여부와 필터에서 제외된 이유를 보여줍니다.">판정</th>
+              </tr>
+            </thead>
+            <tbody id="memberRows"></tbody>
+          </table>
+        </div>
+        <section id="compoundDetail" aria-labelledby="compoundName" hidden>
+          <div class="compound-heading">
+            <h3 id="compoundName" tabindex="-1" data-help="선택한 화합물의 구조와 물성, 구매 근거를 확인합니다."></h3>
+            <nav class="member-navigation" aria-label="화합물 상세 이동">
+              <span id="compoundPosition" class="note" role="status"></span>
+              <div class="page-actions">
+                <button type="button" id="prevCompound" disabled>이전 화합물</button>
+                <button type="button" id="nextCompound" disabled>다음 화합물</button>
+              </div>
+            </nav>
+          </div>
+          <div id="compoundBody"></div>
+        </section>
+      </section>
+      <section class="card libcard">
+        <div class="between">
+          <h2 data-help="저장된 패널 도킹의 진행 상태와 화합물별 결과를 확인합니다.">라이브러리 실행 기록</h2>
+          <button id="refreshHistory" class="textbtn">새로고침</button>
+        </div>
+        <select id="libHistory" aria-label="실행 선택"></select>
+        <div id="activeRun" hidden>
+          <h3 id="runTitle" data-help="이 실행에 사용한 표적, 포켓, 카테고리와 필터입니다."></h3>
+          <div id="inlineProgress">
+            <div id="batchMonitor">
+              <div class="monitor-heading">
+                <div>
+                  <strong id="progressStatus" role="status" tabindex="-1"></strong>
+                  <span id="elapsed" class="note"></span>
+                </div>
+                <button id="pauseBatch" type="button" class="run-control pause-control" aria-controls="pauseConfirm" aria-expanded="false" hidden>도킹 일시 중단</button>
+                <button id="resumeBatch" type="button" class="run-control resume-control" hidden>도킹 재개</button>
+              </div>
+              <div id="pauseConfirm" role="group" aria-labelledby="pauseQuestion" aria-describedby="pauseExplanation" hidden>
+                <strong id="pauseQuestion">패널 도킹을 일시 중단할까요?</strong>
+                <p id="pauseExplanation">계산 중인 화합물이 있으면 마친 뒤 멈춥니다. 완료된 결과는 저장되며, 재개하면 남은 화합물부터 계산합니다.</p>
+                <div class="pause-choices">
+                  <button id="keepDocking" type="button" class="run-control">계속 도킹</button>
+                  <button id="confirmPause" type="button" class="run-control">일시 중단 요청</button>
+                </div>
+              </div>
+              <ol id="progressPhases" aria-label="패널 도킹 단계">
+                <li>접수·대기</li><li>준비</li><li>화합물 도킹</li><li>결과</li>
+              </ol>
+              <p id="runState" role="status"></p>
+              <div id="vinaMeter" hidden>
+                <label for="vinaProgress">현재 포켓의 Vina 탐색 <span id="vinaValue"></span></label>
+                <progress id="vinaProgress" max="100"></progress>
+              </div>
+              <div id="batchOverview" hidden>
+                <div>
+                  <span class="metric-label">패널 전체 진행률</span>
+                  <strong id="panelPercent"></strong>
+                  <small id="runCounts"></small>
+                </div>
+                <div id="batchTime" hidden>
+                  <span class="metric-label">예상 남은 시간</span>
+                  <strong id="etaRemaining"></strong>
+                  <small id="etaFinish"></small>
+                </div>
+              </div>
+              <progress id="batchProgress" aria-label="도킹 대상 화합물 처리율" max="1"></progress>
+              <p id="etaBasis" class="note" hidden></p>
+              <div id="progressCounts" hidden>
+                <span><b id="countAccepted"></b>품질 통과</span>
+                <span><b id="countExcluded"></b>품질 제외</span>
+                <span><b id="countFailed"></b>실패</span>
+                <span><b id="countRemaining"></b>남은 대상</span>
+              </div>
+              <p id="connectionNote" role="status" hidden></p>
+              <details id="progressLog" hidden>
+                <summary>최근 확인한 단계</summary>
+                <ul id="progressEvents"></ul>
+              </details>
+            </div>
+          </div>
+          <div id="batchOutput" role="region" aria-label="패널 도킹 결과" tabindex="-1" hidden>
+            <div class="result-toolbar">
+              <h3>패널 도킹 결과</h3>
+              <div class="result-files">
+                <button id="fullBatch" type="button" class="textbtn" hidden>남은 패널 전수 계산</button>
+                <a id="excelLink" hidden>엑셀 다운로드 (.xlsx)</a>
+                <a id="csvLink">전체 결과 CSV</a>
+              </div>
+            </div>
+            <p id="representativeNote" class="note" hidden>점수와 RMSD는 각 화합물의 대표 포켓에서 얻은 값입니다. 같은 부위에서 화합물을 비교하려면 단일 포켓 고정을 선택하세요.</p>
+            <p id="validation" class="note"></p>
+            <div class="result-workspace">
+              <section class="result-list" aria-label="화합물 결과 목록">
+                <label for="resultScope" data-help="전체 결과를 보거나, 같은 골격에서 점수가 가장 낮은 통과 화합물만 봅니다.">결과 보기</label>
+                <select id="resultScope">
+                  <option value="false">모든 화합물</option>
+                  <option value="true">골격별 최저 점수 통과 포즈</option>
+                </select>
+                <div class="lib-scroll" id="resultScroll" tabindex="0" role="region" aria-label="화합물 결과 표">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th scope="col" data-help="화합물을 선택하면 도킹 포즈와 물성, 독성 근거를 확인할 수 있습니다.">화합물</th>
+                        <th scope="col" data-help="대표 포즈의 계산 점수입니다. 같은 포켓에서는 낮을수록 결합에 유리한 것으로 예측됩니다.">Vina <small>kcal/mol</small></th>
+                        <th scope="col" data-help="품질 통과, 제외, 실패 또는 아직 탐색하지 않은 상태입니다.">상태</th>
+                      </tr>
+                    </thead>
+                    <tbody id="resultRows"></tbody>
+                  </table>
+                </div>
+                <nav class="page-actions results-pages" aria-label="도킹 결과 페이지">
+                  <button id="rprev" type="button">이전 페이지</button><span id="resultPage" role="status"></span><button id="rnext" type="button">다음 페이지</button>
+                </nav>
+              </section>
+              <section class="result-inspector" aria-labelledby="poseHeading">
+                <div class="result-toolbar">
+                  <h3 id="poseHeading" data-help="선택한 화합물이 단백질 포켓에 결합할 것으로 예측한 3차원 자세입니다.">도킹 포즈</h3>
+                  <button id="refocusPose" type="button" class="textbtn" hidden>리간드 중심으로</button>
+                </div>
+                <div id="comparedLabel" hidden>
+                  <label for="comparedSites" data-help="선택한 화합물에서 품질을 통과한 다른 포켓의 결합 자세를 봅니다.">비교한 구조·포켓</label>
+                  <select id="comparedSites"></select>
+                </div>
+                <p id="libPoseNote" role="status"></p>
+                <div id="libraryStage">
+                  <div id="libraryViewer" aria-label="선택한 도킹 포즈의 회전 가능한 Mol* 3D 뷰"></div>
+                  <p id="posePlaceholder">표에서 화합물을 선택하세요.</p>
+                </div>
+                <div class="pose-legend" id="poseLegend" hidden>
+                  <span>리간드 탄소</span><span>포켓 잔기</span><span>단백질</span>
+                </div>
+                <dl id="resultFacts" hidden>
+                  <div><dt data-help="용해도는 물에 녹는 양의 예측치입니다. QED는 1에 가까울수록 약물과 물성이 비슷하고, SA는 1에 가까울수록 합성이 쉬운 편입니다.">도킹 전 물성</dt><dd id="resultProperties"></dd></div>
+                  <div><dt data-help="Ames는 돌연변이원성, 피부 감작성은 알레르기 반응, ClinTox는 임상 독성 실패 기록을 봅니다. 미평가는 연결된 시험 자료가 없다는 뜻입니다.">독성 근거</dt><dd id="resultTox"></dd></div>
+                  <div><dt data-help="이 화합물을 조사한 탐색 단계와 품질 검사 결과입니다.">상태 · 선택 경로</dt><dd id="resultReason"></dd></div>
+                  <div><dt data-help="재고 기록이 있는 제품의 공급사와 주문 번호입니다.">공급사 · 품번</dt><dd id="resultOffer"></dd></div>
+                  <div><dt data-help="비슷한 분자 구조 및 2D 파마코포어 특징을 가진 화합물 집단입니다.">구조 · 파마코포어 군집</dt><dd id="resultGroup"></dd></div>
+                  <div><dt data-help="대표 포즈의 점수, 접촉한 잔기 수와 원자 충돌 수, 같은 포켓의 포즈 간 RMSD 중앙값입니다.">대표 포즈 지표</dt><dd id="resultMetrics"></dd></div>
+                </dl>
+                <button id="resultBranch" type="button" class="textbtn" hidden></button>
+                <p id="propertySource" class="note" hidden></p>
+              </section>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+    <dialog id="batchDialog" class="run-progress" aria-labelledby="progressTitle">
+      <h2 id="progressTitle" tabindex="-1" autofocus>패널 도킹 진행 상황</h2>
+      <p id="batchContext" class="note"></p>
+      <div id="dialogProgress"></div>
+      <div class="batch-dialog-actions">
+        <button id="foldBatch" type="button" class="textbtn">접어 두기</button>
+        <button id="batchResults" type="button" class="primary" hidden>결과 보기</button>
+      </div>
+    </dialog>
+  </body>
+</html>

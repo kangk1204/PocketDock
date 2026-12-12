@@ -1,0 +1,286 @@
+"""Run one isolated small-molecule docking job and preserve reproducible inputs."""
+
+from contextlib import closing
+import hashlib
+import json
+from os import fstat
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+from zipfile import ZipFile, ZIP_DEFLATED
+import gemmi
+
+import numpy as np
+from rdkit import Chem
+from rdkit.Chem import AllChem
+from meeko import MoleculePreparation, PDBQTWriterLegacy
+
+from catalog import ROOT, DATA, connect
+from interactions import contact_report
+from pose_rmsd import pose_dispersion
+from structures import site_geometry
+
+JOBS = DATA / "jobs"
+
+
+def vina_percent(log, *, since=None):
+    """Read Vina's progress ruler if this log belongs to the active calculation."""
+    try:
+        with log.open("rb") as stream:
+            if since is not None and fstat(stream.fileno()).st_mtime < since:
+                return None
+            match = re.search(rb"^([|][-|]+)\r?\n([*]+)", stream.read(8192), re.MULTILINE)
+    except FileNotFoundError:
+        return None
+    if match:
+        return min(100, 100 * len(match[2]) // len(match[1]))
+    return None
+
+
+def state(folder, status, step, **more):
+    path = folder / "state.json"
+    now = time.time()
+    previous = json.loads(path.read_text()) if path.exists() else {}
+    created = previous.get("submitted_at") or (
+        path.stat().st_mtime if previous else now
+    )
+    events = previous.get("recent_steps", [])
+    if not events or events[-1]["step"] != step:
+        events = (events + [{"at": now, "step": step}])[-8:]
+    payload = dict(
+        status=status,
+        step=step,
+        submitted_at=created,
+        updated_at=now,
+        recent_steps=events,
+        **more,
+    )
+    tmp = folder / "state.tmp"
+    tmp.write_text(json.dumps(payload, ensure_ascii=False))
+    tmp.replace(path)
+
+
+def prepare_ligand(payload, folder):
+    text = payload["ligand"].strip()
+    if payload["format"] == "smiles":
+        mol = Chem.MolFromSmiles(text)
+        (folder / "input.smi").write_text(text + "\n")
+    else:
+        (folder / "input.sdf").write_text(payload["ligand"])
+        records = [part for part in payload["ligand"].split("$$$$") if part.strip()]
+        if len(records) != 1:
+            raise ValueError("SDF에는 한 개의 분자만 넣어 주세요.")
+        mol = Chem.MolFromMolBlock(records[0], removeHs=False)
+    if (
+        mol is None
+        or not 2 <= mol.GetNumHeavyAtoms() <= 128
+        or not any(a.GetAtomicNum() == 6 for a in mol.GetAtoms())
+        or len(Chem.GetMolFrags(mol)) != 1
+    ):
+        raise ValueError(
+            "단일 유기 소분자의 SMILES 또는 SDF를 입력해 주세요 (중원자 2–128개)."
+        )
+    mol = Chem.AddHs(mol, addCoords=True)
+    if not mol.GetNumConformers() or not mol.GetConformer().Is3D():
+        params = AllChem.ETKDGv3()
+        params.randomSeed = 42
+        if AllChem.EmbedMolecule(mol, params) < 0:
+            raise ValueError("리간드의 3D 구조 생성에 실패했습니다.")
+        if AllChem.MMFFHasAllMoleculeParams(mol):
+            AllChem.MMFFOptimizeMolecule(mol)
+    (folder / "ligand.sdf").write_text(Chem.MolToMolBlock(mol) + "\n$$$$\n")
+    setup = MoleculePreparation().prepare(mol)
+    if len(setup) != 1:
+        raise ValueError("단일 리간드의 PDBQT를 준비할 수 없습니다.")
+    block, ok, error = PDBQTWriterLegacy.write_string(setup[0])
+    if not ok:
+        raise ValueError(f"리간드 PDBQT 변환 실패. {error[:250]}")
+    (folder / "ligand.pdbqt").write_text(block)
+    coords = mol.GetConformer().GetPositions()[
+        [a.GetIdx() for a in mol.GetAtoms() if a.GetAtomicNum() > 1]
+    ]
+    return float(np.linalg.norm(coords[:, None, :] - coords[None, :, :], axis=2).max())
+
+
+def execute(cmd, folder, log, timeout):
+    with (folder / log).open("w") as out:
+        result = subprocess.run(
+            cmd, cwd=folder, stdout=out, stderr=subprocess.STDOUT, timeout=timeout
+        )
+    if result.returncode:
+        details = (folder / log).read_text(errors="replace")[-850:]
+        raise ValueError(f"{log} 단계 실패. {details}")
+
+
+def prepare_receptor(folder, pdb):
+    (folder / "receptor.pdbqt").unlink(missing_ok=True)
+    (folder / "structure.pdb").write_text(pdb)
+    protein = [
+        line
+        for line in pdb.splitlines()
+        if line.startswith("TER ")
+        or (
+            line.startswith("ATOM  ")
+            and gemmi.find_tabulated_residue(line[17:20].strip()).is_amino_acid()
+        )
+    ]
+    (folder / "protein.pdb").write_text("\n".join(protein) + "\nEND\n")
+    execute(
+        [
+            str(Path(sys.executable).parent / "mk_prepare_receptor.py"),
+            "--read_pdb",
+            "protein.pdb",
+            "--default_altloc",
+            "A",
+            "-a",
+            "-p",
+            "receptor.pdbqt",
+        ],
+        folder,
+        "receptor.log",
+        240,
+    )
+    rec = (folder / "receptor.pdbqt").read_text()
+    present = {
+        (l[21].strip(), int(l[22:26]), l[26].strip())
+        for l in rec.splitlines()
+        if l.startswith(("ATOM", "HETATM"))
+    }
+    return present
+
+
+def dock_site(folder, req, row, geo, diameter, present, pdb, fixed_size=None):
+    if any(
+        (r["chain"], r["resi"], r["icode"]) not in present for r in geo["selection"]
+    ):
+        raise ValueError(
+            "수용체 준비 중 포켓 잔기가 제외되었습니다. 다른 구조나 포켓을 선택하세요."
+        )
+    size = (
+        fixed_size
+        if fixed_size is not None
+        else [
+            round(max(s + 2 * req["padding"], diameter + 2 * req["padding"]), 3)
+            for s in geo["span"]
+        ]
+    )
+    if max(size) > 80 or np.prod(size) > 125000:
+        raise ValueError(
+            "검색 박스가 너무 큽니다. 더 작은 포켓을 선택하거나 여백을 줄여 주세요."
+        )
+    options = dict(zip(("center_x", "center_y", "center_z"), geo["center"]))
+    options.update(dict(zip(("size_x", "size_y", "size_z"), size)))
+    options.update(exhaustiveness=req["exhaustiveness"], num_modes=9, seed=42, cpu=2)
+    (folder / "vina.conf").write_text(
+        "\n".join(f"{k} = {v}" for k, v in options.items()) + "\n"
+    )
+    (folder / "poses.pdbqt").unlink(missing_ok=True)
+    execute(
+        [
+            str(ROOT / "tools/vina"),
+            "--receptor",
+            "receptor.pdbqt",
+            "--ligand",
+            "ligand.pdbqt",
+            "--config",
+            "vina.conf",
+            "--out",
+            "poses.pdbqt",
+        ],
+        folder,
+        "vina.log",
+        1200,
+    )
+    poses = (folder / "poses.pdbqt").read_text()
+    energies = [
+        float(x)
+        for x in re.findall(r"^REMARK VINA RESULT:\s+(-?\d+\.\d+)", poses, re.M)
+    ]
+    if not energies or not all(np.isfinite(energies)):
+        raise ValueError("Vina 결과에서 유효한 포즈 점수를 찾을 수 없습니다.")
+    manifest = dict(
+        accession=req["accession"],
+        pocket=row,
+        geometry=geo,
+        vina=options,
+        energies=energies,
+        units="angstrom, kcal/mol",
+        engine="AutoDock Vina 1.2.7",
+        catalog="HOTPocket v2, BioLiP2"
+        if row["method"] == "BioLiP2"
+        else "HOTPocket v2, Feature Set B",
+        structure_sha256=hashlib.sha256(pdb.encode()).hexdigest(),
+        preparation="First model, amino acid ATOM records, altloc A, rigid protein. Heteroatoms including metals, cofactors, ligands and waters excluded. Meeko 0.8.0; input ligand charge retained.",
+    )
+    return manifest
+
+
+def finish(folder, manifest, **summary):
+    state(
+        folder,
+        "running",
+        "대표 포즈 및 결과 파일 저장" if summary else "결과 파일 저장",
+        phase="save",
+        **summary,
+    )
+    if not summary:
+        summary.update(
+            pose_dispersion(
+                folder / "poses.pdbqt", len(manifest["energies"]), include_values=True
+            )
+        )
+        manifest.update(summary)
+    try:
+        manifest["interactions"] = contact_report(folder)
+    except (OSError, ValueError) as exc:
+        manifest["interaction_error"] = str(exc)
+    (folder / "result.json").write_text(
+        json.dumps(manifest, indent=2, ensure_ascii=False)
+    )
+    with ZipFile(folder / "result.zip", "w", ZIP_DEFLATED) as z:
+        for p in sorted(folder.iterdir()):
+            if (
+                p.suffix in (".smi", ".sdf", ".pdbqt", ".pdb", ".log", ".conf", ".csv")
+                or p.name == "result.json"
+            ):
+                z.write(p, p.name)
+    state(
+        folder,
+        "complete",
+        "도킹 완료",
+        energies=manifest["energies"],
+        center=manifest["geometry"]["center"],
+        size=[manifest["vina"]["size_" + axis] for axis in "xyz"],
+        **summary,
+    )
+
+
+def run(folder):
+    req = json.loads((folder / "request.json").read_text())
+    state(folder, "running", "리간드 3D 구조 준비", phase="prepare")
+    diameter = prepare_ligand(req, folder)
+    if req.get("mode", "manual") != "manual":
+        from screening import screen
+
+        screen(folder, req, diameter)
+        return
+    with closing(connect()) as db:
+        row = dict(
+            db.execute("SELECT * FROM pockets WHERE id=?", (req["pocket"],)).fetchone()
+        )
+    state(folder, "running", "수용체 준비 및 포켓 좌표 확인", phase="compute")
+    geo, pdb = site_geometry(row, req["accession"])
+    present = prepare_receptor(folder, pdb)
+    state(folder, "running", "AutoDock Vina 탐색", phase="dock", vina_log="vina.log")
+    finish(folder, dock_site(folder, req, row, geo, diameter, present, pdb))
+
+
+if __name__ == "__main__":
+    directory = JOBS / sys.argv[1]
+    try:
+        run(directory)
+    except Exception as exc:
+        state(directory, "failed", "도킹 실패", error=str(exc)[:1300])
+        raise

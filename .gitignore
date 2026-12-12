@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+data/
+tools/vina
+*.log
+.DS_Store
+.ruff_cache/

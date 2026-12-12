@@ -1,0 +1,708 @@
+"""Checkpointed library docking with per-ligand comparison or a shared binding site."""
+
+import csv
+import fcntl
+import hashlib
+import io
+import json
+import math
+import sqlite3
+import subprocess
+import time
+from collections import Counter
+from contextlib import closing, contextmanager
+from functools import lru_cache
+from importlib.metadata import version as package_version
+from pathlib import Path
+from statistics import fmean
+from tempfile import TemporaryDirectory
+
+from catalog import DATA, connect
+from docking import dock_site, prepare_ligand, prepare_receptor, vina_percent
+from interactions import contact_report
+from library_catalog import compound_index, panel, property_reference
+from library_search import POLICY, hierarchy_plan, replay
+from pose_rmsd import pose_dispersion
+from quality import Excluded, inspect_site, prepared_environment, select_poses
+from screening import candidates, screen
+from structures import site_geometry
+
+RUNS = DATA / "library_runs"
+ENGINE = "vina-1.2.7-meeko-0.8-rdkit-2024.09.6-v2"
+
+
+@lru_cache(maxsize=1)
+def engine_signature():
+    folder = Path(__file__).resolve().parent
+    with (folder / "tools" / "vina").open("rb") as executable:
+        binary_sha = hashlib.file_digest(executable, "sha256").hexdigest()
+    return {
+        "pipeline": ENGINE,
+        "vina_sha256": binary_sha,
+        "dependencies": {p: package_version(p) for p in ["rdkit", "meeko", "gemmi"]},
+    }
+
+
+@contextmanager
+def database():
+    db = sqlite3.connect(RUNS / "runs.sqlite", timeout=30)
+    db.row_factory = sqlite3.Row
+    try:
+        with db:
+            yield db
+    finally:
+        db.close()
+
+
+def initialize():
+    RUNS.mkdir(exist_ok=True)
+    with database() as db:
+        db.executescript("""PRAGMA journal_mode=WAL;
+        CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,request TEXT NOT NULL,status TEXT,step TEXT,created REAL,updated REAL,stop INTEGER DEFAULT 0,validation TEXT,context TEXT);
+        CREATE TABLE IF NOT EXISTS outcomes(job TEXT,cid TEXT,stage TEXT,status TEXT,energy REAL,detail TEXT,metrics TEXT,pose TEXT,seconds REAL,PRIMARY KEY(job,cid));
+        CREATE TABLE IF NOT EXISTS cached(context TEXT,cid TEXT,status TEXT,energy REAL,detail TEXT,metrics TEXT,pose TEXT,PRIMARY KEY(context,cid));
+        CREATE TABLE IF NOT EXISTS run_timing(job TEXT PRIMARY KEY,
+            checkpoint REAL NOT NULL DEFAULT ((julianday('now') - 2440587.5) * 86400.0));
+        CREATE TRIGGER IF NOT EXISTS time_panel_start AFTER UPDATE OF status ON runs
+        WHEN OLD.status='queued' AND NEW.status='running'
+        BEGIN INSERT OR REPLACE INTO run_timing(job) VALUES (NEW.id); END;
+        CREATE TRIGGER IF NOT EXISTS time_panel_outcome AFTER INSERT ON outcomes
+        BEGIN INSERT OR REPLACE INTO run_timing(job) VALUES (NEW.job); END;""")
+        for row in db.execute(
+            "SELECT id FROM runs WHERE status IN ('running','queued')"
+        ).fetchall():
+            with (RUNS / (row[0] + ".lock")).open("a") as handle:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                db.execute(
+                    "UPDATE runs SET status='paused',step='완료분에서 재개 가능' WHERE id=?",
+                    (row[0],),
+                )
+        # A worker already executing during an upgrade will write its next checkpoint normally.
+        db.execute("INSERT OR IGNORE INTO run_timing(job) SELECT id FROM runs WHERE status='running'")
+
+
+def getjob(job):
+    with database() as db:
+        r = db.execute("SELECT * FROM runs WHERE id=?", (job,)).fetchone()
+    if not r:
+        raise KeyError(job)
+    return dict(r)
+
+
+def members(req):
+    items = panel(req["version"], req["category"], req["profile"])[0][: req["size"]]
+    return [r for r in items if req.get("group") is None or r["group"] == req["group"]]
+
+
+def site_row(acc, pocket):
+    with closing(connect()) as db:
+        row = db.execute(
+            "SELECT p.* FROM pockets p JOIN structures s USING(kind,sid) WHERE s.acc=? AND p.id=?",
+            (acc, pocket),
+        ).fetchone()
+    if row is None:
+        raise ValueError("표적 단백질과 포켓이 일치하지 않습니다.")
+    return dict(row)
+
+
+def fixed_site(req):
+    row = site_row(req["accession"], req["pocket"])
+    site = inspect_site(row, req["accession"])
+    geo, pdb = site_geometry(row, req["accession"])
+    size = [round(max(24, s + 2 * req["padding"]), 3) for s in geo["span"]]
+    return row, site, geo, pdb, size
+
+
+def transition(job, status, step):
+    with database() as db:
+        db.execute(
+            "UPDATE runs SET status=?,step=?,updated=? WHERE id=?",
+            (status, step, time.time(), job),
+        )
+
+
+def done_rows(job):
+    with database() as db:
+        return [
+            dict(r)
+            for r in db.execute(
+                "SELECT cid,status,energy,detail,stage,metrics,seconds FROM outcomes WHERE job=? ORDER BY energy IS NULL,energy,cid",
+                (job,),
+            )
+        ]
+
+
+def run(job):
+    with (RUNS / (job + ".lock")).open("a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        _run(job)
+
+
+def bind_context(job, context):
+    old = getjob(job)["context"]
+    if old and old != context:
+        raise ValueError("재개 전 구조 또는 엔진 설정이 달라졌습니다.")
+    with database() as db:
+        db.execute("UPDATE runs SET context=? WHERE id=?", (context, job))
+
+
+def prepare_fixed_run(job, req, folder):
+    row, site, geo, pdb, size = fixed_site(req)
+    context = hashlib.sha256(
+        json.dumps(
+            [
+                engine_signature(),
+                req["accession"],
+                row["id"],
+                hashlib.sha256(pdb.encode()).hexdigest(),
+                geo["center"],
+                size,
+                req["exhaustiveness"],
+                42,
+            ],
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()
+    bind_context(job, context)
+    receptor = folder / "receptor.pdbqt"
+    if not (folder / "site.json").is_file() or not receptor.exists():
+        present = prepare_receptor(folder, pdb)
+        meta = {
+            "geometry": geo,
+            "size": size,
+            "structure": row["sid"],
+            "present": sorted(present),
+            "engine": engine_signature(),
+            "seed": 42,
+        }
+        tmp = folder / "site.tmp"
+        tmp.write_text(json.dumps(meta))
+        tmp.replace(folder / "site.json")
+    else:
+        present = {
+            tuple(x) for x in json.loads((folder / "site.json").read_text())["present"]
+        }
+    prepared = prepared_environment(folder, present)
+    return context, (row, site, geo, pdb, size, present, prepared)
+
+
+def store_protein(folder, protein):
+    key = hashlib.sha256(protein).hexdigest()
+    path = folder / (key + ".pdb")
+    if not path.exists():
+        tmp = path.with_suffix(".tmp")
+        tmp.write_bytes(protein)
+        tmp.replace(path)
+    return key
+
+
+def store_representative(folder, work, manifest, cid):
+    winner = manifest["pocket"]
+    comparison = manifest["comparison"]
+    key = store_protein(folder, (work / "structure.pdb").read_bytes())
+    if comparison["top"][1:]:
+        views = {}
+        for candidate in comparison["top"][1:]:
+            pid = candidate["id"]
+            v = json.loads((work / "candidate_views" / f"{pid}.json").read_text())
+            views[str(pid)] = {
+                "protein_sha256": store_protein(folder, v["structure"].encode()),
+                "selection": v["selection"],
+                "pose": v["pose"],
+            }
+        path = folder / (cid + ".views.json")
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(views))
+        tmp.replace(path)
+    return {
+        "structure": winner["sid"].upper(),
+        "kind": winner["kind"],
+        "pocket": winner["id"],
+        "method": winner["method"],
+        "label": winner["label"],
+        "compared": comparison["completed"],
+        "candidates": comparison["top"],
+        "protein_sha256": key,
+        "selection": manifest["geometry"]["selection"],
+    }
+
+
+def _run(job):
+    try:
+        with database() as db:
+            if not db.execute(
+                "UPDATE runs SET status='running',step='도킹 준비' WHERE id=? AND status='queued'",
+                (job,),
+            ).rowcount:
+                return
+        req = json.loads(getjob(job)["request"])
+        items = members(req)
+        budget = min(len(items), req["budget"])
+        folder = RUNS / job
+        folder.mkdir(exist_ok=True)
+        automatic = req.get("pocket") is None
+        if automatic:
+            candidate_rows = candidates(req["accession"])
+            if not candidate_rows:
+                raise ValueError("표적의 구조·포켓 후보가 없습니다.")
+            context = hashlib.sha256(
+                json.dumps(
+                    [
+                        "auto",
+                        engine_signature(),
+                        req["accession"],
+                        candidate_rows,
+                        req["padding"],
+                        req["exhaustiveness"],
+                    ],
+                    sort_keys=True,
+                ).encode()
+            ).hexdigest()
+            bind_context(job, context)
+        else:
+            context, (row, site, geo, pdb, size, present, prepared) = prepare_fixed_run(
+                job, req, folder
+            )
+        prior = {r["cid"]: r["energy"] for r in done_rows(job)}
+        adaptive = req["strategy"] == "hierarchy"
+        policy = hierarchy_plan(items, budget) if adaptive else None
+        sequence = iter(items if req["strategy"] == "full" else items[:budget])
+        val = None
+        with TemporaryDirectory(dir=folder) as temp:
+            work = Path(temp)
+            if not automatic:
+                for name in ["receptor.pdbqt", "structure.pdb"]:
+                    (work / name).symlink_to(folder / name)
+            while True:
+                if getjob(job)["stop"]:
+                    transition(job, "paused", "일시 중단 · 완료된 화합물 보관")
+                    return
+                try:
+                    if adaptive:
+                        r, stage = policy.send(val)
+                    else:
+                        r, stage = (
+                            next(sequence),
+                            "전수 도킹"
+                            if req["strategy"] == "full"
+                            else "다양성 표본 도킹",
+                        )
+                except StopIteration:
+                    break
+                cid = r["id"]
+                if cid in prior:
+                    val = prior[cid]
+                    continue
+                transition(job, "running", stage + " · " + r["name"])
+                ts = time.monotonic()
+                saved = None
+                if not automatic:
+                    with database() as db:
+                        saved = db.execute(
+                            "SELECT status,energy,detail,metrics,pose FROM cached WHERE context=? AND cid=?",
+                            (context, cid),
+                        ).fetchone()
+                if saved:
+                    status, val, detail, metrics, pose = tuple(saved)
+                    stage += " · 캐시"
+                else:
+                    metrics, pose, detail, val = None, None, "", None
+                    try:
+                        transition(job, "running", r["name"] + " · 리간드 3D 구조 준비")
+                        diameter = prepare_ligand(
+                            {"format": "smiles", "ligand": r["smiles"]}, work
+                        )
+                        representative = {}
+                        if automatic:
+
+                            def progress(step, name=r["name"]):
+                                transition(job, "running", name + " · " + step)
+
+                            manifest = screen(
+                                work,
+                                {**req, "mode": "auto"},
+                                diameter,
+                                candidate_rows=candidate_rows,
+                                batch_progress=progress,
+                            )
+                            representative["representative"] = store_representative(
+                                folder, work, manifest, cid
+                            )
+                        else:
+                            site_label = f"{r['name']} · {row['sid'].upper()} · {row['method']} {row['label']}"
+                            (work / "vina.log").unlink(missing_ok=True)
+                            transition(job, "running", site_label + " · Vina 도킹 중")
+                            manifest = dock_site(
+                                work,
+                                req,
+                                row,
+                                geo,
+                                diameter,
+                                present,
+                                pdb,
+                                fixed_size=size,
+                            )
+                            transition(job, "running", site_label + " · 도킹 포즈 접촉 검사")
+                            select_poses(work, manifest, site, prepared)
+                        report = contact_report(work)
+                        val = manifest["energies"][0]
+                        metrics = json.dumps(
+                            dict(
+                                **pose_dispersion(
+                                    work / "poses.pdbqt", len(manifest["energies"])
+                                ),
+                                **representative,
+                                poses=len(manifest["energies"]),
+                                contacts=len(report["residues"]),
+                                clashes=report["clash_pairs"],
+                                polar=len(report["polar_pairs"]),
+                                min_A=report["min_distance_A"],
+                            )
+                        )
+                        pose = (work / "poses.pdbqt").read_text().split("ENDMDL", 1)[0]
+                        status = "accepted"
+                    except Excluded as e:
+                        val = None
+                        status = "excluded"
+                        detail = str(e)
+                    except (ValueError, RuntimeError, subprocess.TimeoutExpired) as e:
+                        val = None
+                        status = "failed"
+                        detail = str(e)[:600]
+                with database() as db:
+                    db.execute(
+                        "INSERT INTO outcomes VALUES(?,?,?,?,?,?,?,?,?)",
+                        (
+                            job,
+                            cid,
+                            stage,
+                            status,
+                            val,
+                            detail,
+                            metrics,
+                            pose,
+                            time.monotonic() - ts,
+                        ),
+                    )
+                    if not automatic and not saved and status != "failed":
+                        db.execute(
+                            "INSERT OR IGNORE INTO cached VALUES(?,?,?,?,?,?,?)",
+                            (context, cid, status, val, detail, metrics, pose),
+                        )
+                prior[cid] = val
+        transition(job, "running", "패널 결과 정리 중")
+        validation = (
+            replay(items, prior)
+            if req["strategy"] == "full" and len(prior) == len(items)
+            else None
+        )
+        with database() as db:
+            db.execute(
+                "UPDATE runs SET validation=?,status='complete',step='계산 완료',updated=? WHERE id=?",
+                (json.dumps(validation), time.time(), job),
+            )
+    except Exception as exc:  # noqa: BLE001 - record terminal state at the worker boundary
+        transition(job, "failed", str(exc)[:700])
+
+
+def validated(req):
+    accs = set()
+    match = False
+    with database() as db:
+        for r in db.execute(
+            "SELECT request,validation FROM runs WHERE status='complete' AND validation IS NOT NULL"
+        ):
+            v = json.loads(r["validation"])
+            p = json.loads(r["request"])
+            if (
+                v
+                and v.get("policy") == POLICY
+                and v["passed"]
+                and (p.get("pocket") is None) == (req.get("pocket") is None)
+                and p["strategy"] == "full"
+                and p["size"] == 500
+                and p.get("group") is None
+                and all(
+                    req[k] == p[k]
+                    for k in (
+                        "version",
+                        "category",
+                        "profile",
+                        "exhaustiveness",
+                        "padding",
+                    )
+                )
+            ):
+                accs.add(p["accession"])
+                match |= (
+                    p["accession"] == req["accession"] and p["pocket"] == req["pocket"]
+                )
+    return match and len(accs) >= 3
+
+
+def current_vina_percent(folder, automatic, started):
+    # In multi-pocket runs the outer directory keeps a copy of the winning pose's log.
+    pattern = "tmp*/tmp*/vina.log" if automatic else "tmp*/vina.log"
+    for log in folder.glob(pattern):
+        percent = vina_percent(log, since=started)
+        if percent is not None:
+            return percent
+    return None
+
+
+def comparable_times(db, req, exclude_job=""):
+    """Recent uncached docking times for the same target and search settings."""
+    rows = db.execute(
+        """SELECT o.seconds FROM outcomes o JOIN runs r ON r.id=o.job
+           WHERE r.id!=? AND o.status='accepted' AND o.stage NOT LIKE '%캐시%'
+             AND o.seconds>0 AND json_extract(r.request,'$.accession')=?
+             AND json_extract(r.request,'$.pocket') IS ?
+             AND json_extract(r.request,'$.exhaustiveness')=?
+             AND coalesce(json_extract(r.request,'$.padding'),4)=?
+           ORDER BY r.created DESC, o.rowid DESC LIMIT 200""",
+        (
+            exclude_job,
+            req["accession"],
+            req.get("pocket"),
+            req["exhaustiveness"],
+            req.get("padding", 4),
+        ),
+    )
+    return [r["seconds"] for r in rows if math.isfinite(r["seconds"])]
+
+
+def panel_eta(db, run, req, outcomes, remaining):
+    """Estimate remaining work from timed outcomes and the current compound's age."""
+    if (
+        run["status"] != "running"
+        or run["stop"]
+        or remaining <= 0
+        or run["step"] == "패널 결과 정리 중"
+    ):
+        return None
+    measured = [
+        r
+        for r in outcomes
+        if r["seconds"] and r["seconds"] > 0 and math.isfinite(r["seconds"])
+    ]
+    uncached = [r["seconds"] for r in measured if "캐시" not in (r["stage"] or "")]
+    samples = [r["seconds"] for r in measured] if uncached else []
+    source = "run"
+    if len(uncached) < 3:
+        history = comparable_times(db, req, run["id"])
+        if len(history) >= 3:
+            samples = uncached = history
+            source = "history"
+    if not samples:
+        return {"state": "measuring"}
+
+    stamp = db.execute(
+        "SELECT checkpoint FROM run_timing WHERE job=?", (run["id"],)
+    ).fetchone()
+    now = time.time()
+    checkpoint = min(stamp["checkpoint"], now) if stamp else now
+    age = now - checkpoint
+    # For the current compound only, use observations that lasted at least this long.
+    longer = [seconds for seconds in uncached if seconds > age]
+    later_seconds = (remaining - 1) * fmean(samples)
+    if not longer:
+        return {
+            "state": "overrun",
+            "later_count": remaining - 1,
+            "later_seconds": later_seconds,
+        }
+    finish = checkpoint + fmean(longer) + later_seconds
+    return {
+        "state": "estimated",
+        "finish_at": finish,
+        "source": source,
+        "samples": len(samples),
+    }
+
+
+def panel_progress(db, run, req):
+    total = len(members(req))
+    target = total if req["strategy"] == "full" else min(total, req["budget"])
+    outcomes = db.execute(
+        "SELECT status,stage,seconds FROM outcomes WHERE job=?", (run["id"],)
+    ).fetchall()
+    processed = len(outcomes)
+    counts = Counter(r["status"] for r in outcomes)
+    return {
+        "total": total,
+        "target": target,
+        "processed": processed,
+        "accepted": counts["accepted"],
+        "failed": counts["failed"],
+        "excluded": counts["excluded"],
+        "eta": panel_eta(db, run, req, outcomes, target - processed),
+    }
+
+
+def summary(job):
+    with database() as db:
+        # Read the outcome count and its timing checkpoint together.
+        db.execute("BEGIN")
+        data = db.execute("SELECT * FROM runs WHERE id=?", (job,)).fetchone()
+        if data is None:
+            raise KeyError(job)
+        req = json.loads(data["request"])
+        progress = panel_progress(db, data, req)
+    docking_progress = {}
+    if data["status"] == "running" and data["step"].endswith(" · Vina 도킹 중"):
+        percent = current_vina_percent(
+            RUNS / job, req.get("pocket") is None, data["updated"]
+        )
+        # The worker may have switched to another pocket while the log was being read.
+        if percent is not None and getjob(job)["updated"] == data["updated"]:
+            docking_progress["vina_percent"] = percent
+    activity_path = RUNS / job / "activity.json"
+    activity = json.loads(activity_path.read_text()) if activity_path.exists() else {}
+    return {
+        **docking_progress,
+        **progress,
+        "activity": {k: v for k, v in activity.items() if k != "records"},
+        "id": job,
+        "request": req,
+        "property_reference": property_reference(req["version"]),
+        "status": data["status"],
+        "step": data["step"],
+        "stop": bool(data["stop"]),
+        "validation": json.loads(data["validation"] or "null"),
+        "created": data["created"],
+    }
+
+
+def result_rows(job):
+    req = json.loads(getjob(job)["request"])
+    items = {r["id"]: r for r in members(req)}
+    version = req["version"]
+    reference = property_reference(version)
+    supplement = compound_index(reference) if reference and reference != version else {}
+    results = done_rows(job)
+    processed = {r["cid"] for r in results}
+    for cid in items:
+        if cid not in processed:
+            results.append(
+                {
+                    "cid": cid,
+                    "status": "unsearched",
+                    "stage": "",
+                    "energy": None,
+                    "detail": "",
+                    "metrics": None,
+                }
+            )
+    for result in results:
+        r = items[result["cid"]]
+        annotated = supplement.get(result["cid"], r)
+        if annotated["smiles"] != r["smiles"]:
+            annotated = r
+        tox = dict(r["tox"])
+        if "clinical_failure" in annotated["tox"]:
+            tox["clinical_failure"] = annotated["tox"]["clinical_failure"]
+        result.update(
+            name=r["name"],
+            group=r["group"],
+            scaffold=r["scaffold"],
+            offer=r["offers"][0],
+            sa=r["sa"],
+            logS=r["logS"],
+            tox=tox,
+            ro5=r["ro5"],
+            qed=annotated.get("qed"),
+            solubility_uM=float(f"{10 ** (r['logS'] + 6):.3g}"),
+            pharm_group=annotated.get("pharm_group"),
+            pharm_bits=annotated.get("pharm_bits"),
+            property_version=version if annotated is r else reference,
+        )
+    return results
+
+
+def csv_result(job):
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(
+        [
+            "compound_id",
+            "name",
+            "status",
+            "stage",
+            "group",
+            "scaffold",
+            "vina_kcal_mol",
+            "metrics",
+            "SA",
+            "logS",
+            "tox_evidence",
+            "vendor",
+            "SKU",
+            "stock_as_of",
+            "item_url",
+            "as_sold_smiles",
+            "stock_evidence",
+            "detail",
+            "representative_structure",
+            "representative_pocket_id",
+            "representative_method",
+            "representative_label",
+            "compared_candidates",
+            "QED",
+            "Lipinski_violations",
+            "predicted_solubility_uM",
+            "pharmacophore_group",
+            "pharmacophore_pattern_count",
+            "vendor_water_mM_as_reported",
+            "property_release",
+        ]
+    )
+    fixed_pocket = json.loads(getjob(job)["request"]).get("pocket")
+    for r in result_rows(job):
+        site = json.loads(r["metrics"] or "{}").get("representative", {})
+        offer = r["offer"]
+        writer.writerow(
+            [
+                r[k]
+                for k in (
+                    "cid",
+                    "name",
+                    "status",
+                    "stage",
+                    "group",
+                    "scaffold",
+                    "energy",
+                    "metrics",
+                    "sa",
+                    "logS",
+                )
+            ]
+            + [
+                json.dumps(r["tox"]),
+                offer["vendor"],
+                offer["sku"],
+                offer["checked"],
+                offer["url"],
+                offer["smiles"],
+                offer["evidence"],
+                r["detail"],
+                site.get("structure"),
+                site.get("pocket", fixed_pocket),
+                site.get("method"),
+                site.get("label"),
+                site.get("compared"),
+                r["qed"],
+                r["ro5"],
+                r["solubility_uM"],
+                r["pharm_group"],
+                r["pharm_bits"],
+                offer.get("water"),
+                r["property_version"],
+            ]
+        )
+    return "\ufeff" + out.getvalue()

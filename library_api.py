@@ -1,0 +1,417 @@
+import fcntl
+import json
+import time
+import uuid
+from functools import lru_cache
+from threading import RLock
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Query, Response
+from pydantic import BaseModel, Field
+
+import library_runs as runs
+from library_catalog import (
+    CATEGORIES,
+    DIR,
+    PROFILES,
+    compound_index,
+    panel,
+    snapshot,
+    structure_svg,
+)
+from library_excel import result_workbook
+from library_sources import SOURCE, confirm
+from pose_rmsd import first_pose_sdf
+from quality import Excluded, catalog_check, inspect_site
+from screening import candidates, quick_order
+
+
+class Batch(BaseModel):
+    request_id: uuid.UUID
+    version: str = Field(pattern=r"^[a-f0-9]{16}$")
+    category: Literal["drug", "natural", "skin", "chembl", "cosmetic", "dermal"]
+    profile: Literal["loose", "standard", "strict"]
+    size: int = Field(ge=1, le=5000)
+    budget: int = Field(ge=1, le=5000)
+    strategy: Literal["full", "hierarchy", "diverse"]
+    accession: str = Field(pattern=r"^[A-Z0-9]{6,10}$")
+    pocket: int | None = Field(default=None, gt=0)
+    exhaustiveness: int = Field(default=4, ge=1, le=32)
+    padding: float = Field(default=4, ge=2, le=10)
+    group: int | None = Field(default=None, ge=0)
+
+
+def catalogue(version, category, profile):
+    try:
+        require_skus(version)
+        return panel(version, category, profile)
+    except (FileNotFoundError, ValueError) as e:
+        raise HTTPException(404, "패널 릴리스를 찾을 수 없습니다.") from e
+
+
+def require_skus(version):
+    try:
+        data = snapshot(version)
+    except (FileNotFoundError, ValueError) as e:
+        raise HTTPException(404, "패널 릴리스를 찾을 수 없습니다.") from e
+    if data.get("procurement") != "individual-sku-v1":
+        raise HTTPException(
+            422, "이전 재고 기준의 릴리스입니다. 현재 개별 SKU 패널을 선택하세요."
+        )
+    return data
+
+
+def require(job):
+    try:
+        data = runs.getjob(job.hex)
+        require_skus(json.loads(data["request"])["version"])
+        return data
+    except KeyError as e:
+        raise HTTPException(404, "라이브러리 실행을 찾을 수 없습니다.") from e
+
+
+def register(app, queue, slots):
+    router = APIRouter(prefix="/api/library")
+    lock = RLock()
+
+    def dispatch(job):
+        if not slots.acquire(blocking=False):
+            raise HTTPException(429, "작업 대기열이 가득 찼습니다.")
+        try:
+            task = queue.submit(runs.run, job)
+            task.add_done_callback(lambda _: slots.release())
+        except RuntimeError:
+            slots.release()
+            raise HTTPException(503, "작업 서버가 종료 중입니다.")
+
+    @router.get("/recommended/{accession}")
+    @lru_cache(maxsize=128)
+    def recommended(accession: str):
+        for i, row in enumerate(quick_order(candidates(accession))):
+            if i == 48:
+                break
+            try:
+                catalog_check(row)
+                inspect_site(row, accession)
+            except Excluded:
+                continue
+            return {
+                "kind": row["kind"],
+                "sid": row["sid"],
+                "pocket": row["id"],
+                "label": row["label"],
+            }
+        raise HTTPException(
+            422, "검토한 후보에서 품질을 통과한 공통 포켓을 찾지 못했습니다."
+        )
+
+    @router.get("/build-status")
+    def build_status():
+        version = (
+            (DIR / "current").read_text().strip()
+            if (DIR / "current").is_file()
+            else None
+        )
+        for path, stage in [
+            (SOURCE / ".collect.lock", "supplier"),
+            (DIR / ".build.lock", "index"),
+        ]:
+            if not path.exists():
+                continue
+            with path.open("r") as handle:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    proofs = SOURCE / "selleck_verified.part"
+                    count = None
+                    if stage == "supplier":
+                        try:
+                            with proofs.open("rb") as stream:
+                                count = sum(
+                                    1 for line in stream if line.endswith(b"\n")
+                                )
+                        except FileNotFoundError:
+                            pass
+                    return {"stage": stage, "confirmed_skus": count, "version": version}
+        return {"stage": "ready", "version": version}
+
+    @router.get("/catalog")
+    def catalog():
+        if not (DIR / "current").exists():
+            raise HTTPException(503, "라이브러리 데이터 구축이 필요합니다.")
+        v = (DIR / "current").read_text().strip()
+        data = require_skus(v)
+        return {
+            "version": v,
+            "categories": CATEGORIES,
+            "profiles": PROFILES,
+            "compounds": len(data["rows"]),
+            "filter_version": data.get("filter_version", 1),
+            "source_sha256": data.get("sha256", {}),
+            "sources": [
+                "COCONUT 2026-12 / ChEMBL 36 / EU 2025/1175",
+                "Selleck Korea",
+                "openFDA 피부 국소 라벨",
+                "TDC Ames / Skin Reaction",
+            ]
+            + (["MoleculeNet ClinTox"] if "clintox" in data.get("sources", {}) else []),
+        }
+
+    @router.get("/panel")
+    def preview(
+        version: str,
+        category: str,
+        profile: str,
+        size: int = Query(500, ge=1, le=5000),
+        offset: int = Query(0, ge=0),
+        q: str = "",
+        excluded: bool = False,
+    ):
+        pool, removed, stats = catalogue(version, category, profile)
+        rows = [dict(r, reasons=why) for r, why in removed] if excluded else pool[:size]
+        if q:
+            key = q.lower()
+            rows = [
+                r
+                for r in rows
+                if key in r["name"].lower()
+                or any(key in a["sku"].lower() for a in r["offers"])
+                or key in r["id"].lower()
+            ]
+        panelrows = pool[:size]
+        return dict(
+            **stats,
+            panel=len(panelrows),
+            panel_scaffolds=len({r["scaffold"] for r in panelrows}),
+            panel_pharm_groups=len({r.get("pharm_group") for r in panelrows} - {None}),
+            panel_without_pharm=sum(r.get("pharm_group") is None for r in panelrows),
+            has_pharm_groups=require_skus(version).get("filter_version", 1) >= 3,
+            matches=len(rows),
+            items=rows[offset : offset + 25],
+            groups=sorted({r["group"] for r in panelrows}),
+        )
+
+    @router.get("/depict/{version}/{cid}")
+    def depict(version: str, cid: str):
+        require_skus(version)
+        r = compound_index(version).get(cid)
+        if not r:
+            raise HTTPException(404, "화합물이 없습니다.")
+        return Response(
+            structure_svg(r["smiles"]),
+            media_type="image/svg+xml",
+            headers={"Cache-Control": "max-age=86400"},
+        )
+
+    @router.post("/stock/{version}/{cid}/{sku}")
+    def stock(version: str, cid: str, sku: str):
+        require_skus(version)
+        row = compound_index(version).get(cid)
+        offers = row["offers"] if row else []
+        offer = next((o for o in offers if o["sku"] == sku), None)
+        if not offer:
+            raise HTTPException(404, "해당 구조에 연결된 제품이 없습니다.")
+        proof = confirm(offer)
+        return {
+            "confirmed": bool(proof),
+            "checked": proof["checked"] if proof else None,
+            "evidence": proof["evidence"] if proof else None,
+        }
+
+    @router.post("/estimate")
+    def estimate(req: Batch):
+        p = req.model_dump(exclude={"request_id"})
+        catalogue(p["version"], p["category"], p["profile"])
+        rs = runs.members(p)
+        n = len(rs) if p["strategy"] == "full" else min(len(rs), p["budget"])
+        with runs.database() as db:
+            samples = sorted(runs.comparable_times(db, p))
+        return {
+            "total": len(rs),
+            "attempts": n,
+            "range_minutes": [
+                round(n * samples[len(samples) // 4] / 60, 1),
+                round(n * samples[3 * len(samples) // 4] / 60, 1),
+            ]
+            if len(samples) >= 3
+            else None,
+            "samples": len(samples),
+            "groups": len({r["group"] for r in rs}),
+            "validated": runs.validated(p),
+        }
+
+    @router.post("/runs", status_code=202)
+    def create(req: Batch):
+        p = req.model_dump(exclude={"request_id"})
+        job = req.request_id.hex
+        payload = json.dumps(p, sort_keys=True)
+        with lock:
+            with runs.database() as db:
+                existing = db.execute(
+                    "SELECT request FROM runs WHERE id=?", (job,)
+                ).fetchone()
+            if existing:
+                if existing[0] != payload:
+                    raise HTTPException(409, "요청 번호가 다른 작업에 사용되었습니다.")
+                return {"id": job}
+            catalogue(p["version"], p["category"], p["profile"])
+            eligible = runs.members(p)
+            if not eligible:
+                raise HTTPException(422, "필터를 통과한 구매 가능 화합물이 없습니다.")
+            if (
+                len(eligible) > 500
+                and p["strategy"] == "hierarchy"
+                and not runs.validated(p)
+            ):
+                raise HTTPException(
+                    422, "이 조건의 중규모 계층 탐색은 3개 표적 검증이 필요합니다."
+                )
+            if p["pocket"] is not None:
+                runs.fixed_site(p)
+            elif not candidates(p["accession"]):
+                raise HTTPException(422, "이 표적의 구조·포켓 후보가 없습니다.")
+            with runs.database() as db:
+                now = time.time()
+                db.execute(
+                    "INSERT INTO runs(id,request,status,step,created,updated) VALUES(?,?,?,?,?,?)",
+                    (job, payload, "queued", "대기", now, now),
+                )
+            try:
+                dispatch(job)
+            except HTTPException:
+                with runs.database() as db:
+                    db.execute("DELETE FROM runs WHERE id=?", (job,))
+                raise
+        return {"id": job}
+
+    @router.get("/runs")
+    def history():
+        with runs.database() as db:
+            db.execute("BEGIN")
+            result = []
+            for record in db.execute(
+                """SELECT id,status,step,stop,created,request,
+                          (SELECT count(*) FROM outcomes WHERE job=runs.id) processed
+                   FROM runs ORDER BY created DESC LIMIT 100"""
+            ):
+                row = dict(record)
+                p = json.loads(row.pop("request"))
+                if snapshot(p["version"]).get("procurement") != "individual-sku-v1":
+                    continue
+                row.update(
+                    acc=p["accession"],
+                    version=p["version"],
+                    size=p["size"],
+                    stop=bool(row["stop"]),
+                )
+                if row["status"] in ("queued", "running"):
+                    row.update(runs.panel_progress(db, row, p))
+                result.append(row)
+            return result
+
+    @router.get("/runs/{job}")
+    def load(job: uuid.UUID):
+        require(job)
+        return runs.summary(job.hex)
+
+    @router.post("/runs/{job}/pause")
+    def pause(job: uuid.UUID):
+        require(job)
+        with runs.database() as db:
+            db.execute(
+                "UPDATE runs SET stop=1 WHERE id=? AND status IN ('running','queued')",
+                (job.hex,),
+            )
+        return {"ok": True}
+
+    @router.post("/runs/{job}/resume")
+    def resume(job: uuid.UUID):
+        with lock:
+            prev = require(job)
+            if prev["status"] in ("running", "queued"):
+                return {"id": job.hex}
+            if prev["status"] not in ("paused", "failed"):
+                raise HTTPException(409, "재개할 작업이 없습니다.")
+            with runs.database() as db:
+                db.execute(
+                    "UPDATE runs SET status='queued',stop=0,step='재개 대기' WHERE id=?",
+                    (job.hex,),
+                )
+            try:
+                dispatch(job.hex)
+            except HTTPException:
+                runs.transition(job.hex, "paused", "대기열이 비면 재개하세요.")
+                raise
+        return {"id": job.hex}
+
+    @router.get("/runs/{job}/results")
+    def results(job: uuid.UUID, offset: int = Query(0, ge=0), scaffolds: bool = False):
+        require(job)
+        rs = runs.result_rows(job.hex)
+        if scaffolds:
+            seen = set()
+            leaders = []
+            for r in rs:
+                if r["status"] == "accepted" and r["scaffold"] not in seen:
+                    leaders.append(r)
+                    seen.add(r["scaffold"])
+            rs = leaders
+        return {"count": len(rs), "items": rs[offset : offset + 40]}
+
+    @router.get("/runs/{job}/results.xlsx")
+    def export_excel(job: uuid.UUID):
+        run = require(job)
+        target = json.loads(run["request"])["accession"]
+        filename = f"pocketdock-{target}-{job.hex}.xlsx"
+        return Response(
+            result_workbook(run, runs.result_rows(job.hex)),
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
+    @router.get("/runs/{job}/results.csv")
+    def export(job: uuid.UUID):
+        require(job)
+        return Response(
+            runs.csv_result(job.hex),
+            media_type="text/csv",
+            headers={
+                "Content-Disposition": 'attachment; filename="pocketdock-library.csv"'
+            },
+        )
+
+    @router.get("/runs/{job}/view/{cid}")
+    def view(job: uuid.UUID, cid: str, pocket: int | None = Query(default=None, gt=0)):
+        require(job)
+        with runs.database() as db:
+            r = db.execute(
+                "SELECT pose,metrics FROM outcomes WHERE job=? AND cid=? AND status='accepted'",
+                (job.hex, cid),
+            ).fetchone()
+        if not r:
+            raise HTTPException(404, "저장된 도킹 포즈가 없습니다.")
+        directory = runs.RUNS / job.hex
+        site = json.loads(r["metrics"] or "{}").get("representative")
+        if pocket is not None and (not site or pocket != site["pocket"]):
+            if not site or not any(
+                c["id"] == pocket for c in site.get("candidates", [])
+            ):
+                raise HTTPException(404, "이 화합물에서 저장한 후보 포켓이 아닙니다.")
+            saved = json.loads((directory / (cid + ".views.json")).read_text())[
+                str(pocket)
+            ]
+            site, pose = saved, saved["pose"]
+        else:
+            pose = r["pose"]
+        protein = directory / (site["protein_sha256"] + ".pdb" if site else "structure.pdb")
+        selection = site["selection"] if site else json.loads(
+            (directory / "site.json").read_text()
+        )["geometry"]["selection"]
+        return {
+            "protein": protein.read_text(),
+            "selection": selection,
+            "pose": pose,
+            "pose_sdf": first_pose_sdf(pose),
+        }
+
+    app.include_router(router)

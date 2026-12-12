@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>PocketDock · 단백질 도킹</title>
+    <link rel="stylesheet" href="/static/style.css" />
+    <script defer src="/static/vendor/3Dmol-min.js"></script>
+    <script defer src="/static/viewer.js"></script>
+    <script defer src="/static/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="navwrap">
+        <a class="brand" href="/" aria-label="PocketDock 홈"
+          ><span class="logo">⬡</span>PocketDock</a
+        >
+        <nav aria-label="주 메뉴">
+          <button class="tab current" id="workTab">워크벤치</button
+          ><a class="tab library-nav" href="/library">라이브러리</a
+          ><button class="tab" id="runsTab">
+            실행 기록 <span id="runCount">0</span>
+          </button>
+        </nav>
+        <span class="engine">AutoDock Vina <b>1.2.7</b></span>
+      </div>
+    </header>
+    <main>
+      <div class="heading">
+        <div>
+          <div class="crumb">
+            PocketDock <span>/</span> <b id="breadcrumb">워크벤치</b>
+          </div>
+          <h1 id="title">도킹 워크벤치</h1>
+        </div>
+        <a
+          class="doclink"
+          href="https://github.com/Helix-Research-Lab/HOTPocket"
+          target="_blank"
+          rel="noopener"
+          >HOTPocket 문서 ↗</a
+        >
+      </div>
+      <div id="workspace" class="grid">
+        <section class="card config">
+          <div class="sectionTitle">
+            <span class="sectionIcon">☷</span>
+            <h2>실험 설정</h2>
+          </div>
+          <label for="search">표적 단백질</label>
+          <div class="searchwrap">
+            <span aria-hidden="true">⌕</span
+            ><input
+              id="search"
+              type="search"
+              autocomplete="off"
+              placeholder="단백질 이름, 유전자 또는 UniProt ID"
+            />
+          </div>
+          <div id="matches" class="matches" hidden></div>
+          <div id="targetNote" class="note">사람 단백질을 검색하세요.</div>
+          <div class="divider"></div>
+          <div class="between">
+            <label for="smiles">리간드</label>
+            <div class="segments">
+              <button id="smilesMode" class="on">SMILES</button
+              ><button id="sdfMode">SDF</button>
+            </div>
+          </div>
+          <textarea
+            id="smiles"
+            spellcheck="false"
+            placeholder="SMILES 문자열 입력"
+          ></textarea>
+          <div id="upload" hidden>
+            <label class="upload" for="sdf">SDF 파일 선택</label
+            ><input id="sdf" type="file" accept=".sdf,.mol" /><span
+              id="fileName"
+            ></span>
+          </div>
+          <button id="example" class="textbtn">카페인 예시 입력</button>
+          <details id="advanced">
+            <summary>고급 설정 · 탐색 방식 및 매개변수</summary>
+            <label for="runMode">탐색 방식</label>
+            <select id="runMode">
+              <option value="auto">자동 비교 · 추천</option>
+              <option value="all">전체 구조·포켓 비교</option>
+              <option value="manual">구조·포켓 직접 선택</option>
+            </select>
+            <p id="modeNote" class="note"></p>
+            <div class="fields" id="manualFields" hidden>
+              <div>
+                <label for="struc">수용체 구조</label
+                ><select id="struc" disabled></select>
+              </div>
+              <div>
+                <label for="pocket">결합 포켓</label
+                ><select id="pocket" disabled></select>
+              </div>
+            </div>
+
+            <div class="fields">
+              <div>
+                <label for="exhaust">탐색 강도</label
+                ><input id="exhaust" type="number" min="1" max="32" value="8" />
+              </div>
+              <div>
+                <label for="padding">박스 여백 (Å)</label
+                ><input
+                  id="padding"
+                  type="number"
+                  min="2"
+                  max="10"
+                  step="0.5"
+                  value="4"
+                />
+              </div>
+            </div>
+            <p class="note">
+              수용체는 고정하며 물·금속·보조인자를 제외합니다. 입력 리간드의
+              전하 상태를 사용합니다.
+            </p>
+          </details>
+          <button id="launch" class="primary" disabled>
+            ▷ &nbsp; 도킹 실행
+          </button>
+          <p class="error" id="message" role="status"></p>
+        </section>
+        <div class="right">
+          <section class="card selected" id="autoPanel">
+            <h2>자동 탐색 범위</h2>
+            <p id="coverageText" class="summaryText">
+              표적 단백질을 선택하세요.
+            </p>
+            <p class="note" id="quickReason">
+              단백질명으로 검색하면 표준 서열을 기준으로 구조 품질과 포켓 잔기를
+              먼저 검사합니다.
+            </p>
+            <p class="note">
+              구조 검사와 리간드 접촉 검사를 모두 통과한 포즈 중 대표를
+              표시합니다. 통과한 후보가 없으면 제외 사유를 보여줍니다.
+            </p>
+          </section>
+          <div id="autoOutput"></div>
+          <div class="right" id="manualView" hidden>
+            <section class="card visual">
+              <div class="sectionTitle between">
+                <div class="inline">
+                  <span class="sectionIcon">⬡</span>
+                  <h2>구조 뷰어</h2>
+                </div>
+                <button id="reset" class="quiet">시점 초기화 ⤾</button>
+              </div>
+              <div class="stage">
+                <div id="viewer"></div>
+                <div class="viewerInfo">
+                  <div class="kicker" id="viewSource">STRUCTURE</div>
+                  <strong id="viewName">구조 준비 중</strong>
+                </div>
+                <div id="viewerMessage" class="viewmessage"></div>
+                <div class="legend">
+                  <span class="dot teal"></span>수용체
+                  <span class="dot amber"></span>포켓
+                  <span id="poseLegend" hidden> · 도킹 포즈</span>
+                </div>
+              </div>
+              <p class="viewer-gestures">
+                휠로 확대·축소 · 오른쪽 드래그로 이동 · 왼쪽 드래그로 회전
+              </p>
+              <div class="metrics">
+                <div><span>구조 ID</span><b id="mId">—</b></div>
+                <div><span>포켓 잔기</span><b id="mResidues">—</b></div>
+                <div>
+                  <span id="metricLabel">HOTPocket 점수</span
+                  ><b id="mScore">—</b>
+                </div>
+              </div>
+            </section>
+            <section class="card selected">
+              <div class="between">
+                <h2>선택한 포켓</h2>
+                <span id="method" class="method">—</span>
+              </div>
+              <div id="pocketDetails" class="note">
+                포켓을 선택하면 잔기와 중심 좌표가 표시됩니다.
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
+      <div id="manualOutput"></div>
+      <section class="card results" id="results" tabindex="-1" hidden>
+        <h2>도킹 결과</h2>
+        <div id="resultBody" aria-live="polite"></div>
+        <div id="bestStage" class="stage" hidden>
+          <div id="bestViewer"></div>
+        </div>
+        <p class="viewer-gestures">
+          휠로 확대·축소 · 오른쪽 드래그로 이동 · 왼쪽 드래그로 회전
+        </p>
+      </section>
+      <section class="card history" id="history" hidden>
+        <h2>실행 기록</h2>
+        <div id="historyList"></div>
+      </section>
+      <footer>
+        <span>PocketDock</span>
+        <div>
+          <a href="https://zenodo.org/records/17653326">HOTPocket v2</a> ·
+          <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> ·
+          <a href="https://www.uniprot.org/">UniProt</a> ·
+          <a href="https://autodock-vina.readthedocs.io/">AutoDock Vina</a>
+        </div>
+      </footer>
+    </main>
+    <dialog
+      id="progressPanel"
+      class="run-progress"
+      aria-labelledby="progressTitle"
+    >
+      <h2 id="progressTitle" tabindex="-1" autofocus>도킹 진행 상황</h2>
+      <div class="between">
+        <strong id="progressStatus" role="status"></strong
+        ><span id="elapsed" class="note"></span>
+      </div>
+      <ol id="progressPhases" aria-label="처리 단계">
+        <li>접수</li>
+        <li>준비</li>
+        <li>후보 계산</li>
+        <li>결과</li>
+      </ol>
+      <p id="progressStep" role="status"></p>
+      <div id="vinaMeter" hidden>
+        <label for="vinaProgress"
+          >현재 후보의 Vina 탐색 <span id="vinaValue"></span
+        ></label>
+        <progress id="vinaProgress" max="100"></progress>
+      </div>
+      <p id="progressCounts" hidden></p>
+      <p id="connectionNote" role="status" hidden></p>
+      <details id="progressLog" hidden>
+        <summary>최근 진행 내역</summary>
+        <ul id="progressEvents"></ul>
+      </details>
+      <div id="stopConfirm" hidden>
+        <p>비교를 중단할까요? 이미 계산 중인 후보는 마친 뒤 중단합니다.</p>
+        <button id="keepRunning">계속 계산</button>
+        <button id="confirmStop">중단 요청</button>
+      </div>
+      <p id="stopNote" role="status" hidden></p>
+      <button id="stopJob" class="textbtn" hidden>비교 중단</button>
+      <button id="openResult" class="primary" hidden>결과 보기</button>
+    </dialog>
+  </body>
+</html>

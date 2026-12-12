@@ -1,0 +1,353 @@
+"""Compare actual Vina runs for one ligand and preserve its best completed pose."""
+
+from collections import Counter, defaultdict
+from contextlib import closing
+import csv
+import json
+from pathlib import Path
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+
+import gemmi
+import requests
+
+from catalog import connect
+from pose_rmsd import pose_dispersion
+from docking import dock_site, finish, prepare_receptor, state
+from structures import coordinates, site_geometry
+from quality import (
+    Excluded,
+    catalog_check,
+    inspect_site,
+    prepared_environment,
+    select_poses,
+)
+
+QUICK_SUCCESSES = 3
+QUICK_TRIES = 48
+QUALITY_BATCH = 6
+COLUMNS = [
+    "kind",
+    "sid",
+    "id",
+    "method",
+    "label",
+    "score",
+    "status",
+    "experimental_method",
+    "resolution",
+    "rfree",
+    "mean_plddt",
+    "source_pose",
+    "target_contacts",
+    "pocket_contact_fraction",
+    "vina_kcal_mol",
+    "pose_rmsd_median_A",
+    "pose_rmsd_n",
+    "pose_rmsd_status",
+    "detail",
+]
+RECEPTOR_FILES = ["structure.pdb", "protein.pdb", "receptor.pdbqt", "receptor.log"]
+POSE_FILES = ["poses_raw.pdbqt", "poses.pdbqt", "vina.conf", "vina.log"]
+
+
+def candidates(accession):
+    with closing(connect()) as db:
+        return [
+            dict(r)
+            for r in db.execute(
+                """
+            SELECT p.* FROM structures s JOIN pockets p USING(kind,sid)
+            WHERE s.acc=? ORDER BY p.kind DESC,p.sid,p.id
+        """,
+                (accession,),
+            )
+        ]
+
+
+def priority(row):
+    # A two-residue sugar contact alone is weak evidence for a small-molecule cavity.
+    count = len(row["residues"].split())
+    observed = row["method"] == "BioLiP2"
+    if observed and count >= 5:
+        tier = 0
+    elif not observed and (row["kind"] == "PDB" or (row["confidence"] or 0) >= 70):
+        tier = 1
+    else:
+        tier = 2
+    return (tier, -(row["score"] or 0), -min(count, 24), row["sid"], row["id"])
+
+
+def quick_order(rows):
+    groups = defaultdict(list)
+    for row in sorted(rows, key=priority):
+        groups[row["kind"], row["sid"]].append(row)
+    # Compare different structures first, then distinct residue sets within them.
+    for group in groups.values():
+        selected = []
+        unique = []
+        for row in group:
+            residues = set(row["residues"].split())
+            if any(
+                len(residues & other) >= 0.6 * len(residues | other)
+                for other in selected
+            ):
+                continue
+            selected.append(residues)
+            unique.append(row)
+            if len(selected) == QUICK_TRIES:
+                break
+        group[:] = unique
+    for i in range(QUICK_TRIES):
+        yield from sorted((g[i] for g in groups.values() if i < len(g)), key=priority)
+
+
+def quality_order(candidate):
+    row, site = candidate
+    q = site[0]
+    return (
+        row["method"] != "BioLiP2",
+        row["kind"] != "PDB",
+        q["resolution"] or 100,
+        -(q.get("mean_plddt") or 0),
+        -(row["score"] or 0),
+        row["id"],
+    )
+
+
+def structure_title(row):
+    path, _ = coordinates(row["kind"], row["sid"])
+    block = gemmi.cif.read(str(path)).sole_block()
+    value = block.find_value("_struct.title")
+    return gemmi.cif.as_string(value) if value else row["sid"]
+
+
+def screen(folder, req, diameter, *, candidate_rows=None, batch_progress=None):
+    def notify(step, **info):
+        if batch_progress is None:
+            state(folder, "running", step, **info)
+        else:
+            batch_progress(step)
+
+    notify("표적 구조와 포켓 목록 조회", phase="prepare")
+    rows = candidates(req["accession"]) if candidate_rows is None else candidate_rows
+    quick = req["mode"] == "auto"
+
+    summary = dict(
+        mode=req["mode"],
+        total=len(rows),
+        structures=len({(r["kind"], r["sid"]) for r in rows}),
+        attempted=0,
+        completed=0,
+        failed=0,
+        excluded=0,
+        docked=0,
+        inspected=0,
+        qualified_unused=0,
+        stopped=False,
+    )
+    best = None
+    top = []
+    views = folder / "candidate_views"
+    views.mkdir(exist_ok=True)
+    reasons = Counter()
+    pending = {}
+    with (
+        TemporaryDirectory(dir=folder) as scratch,
+        (folder / "comparison.csv").open("w", newline="", encoding="utf-8-sig") as f,
+    ):
+        work = Path(scratch)
+        shutil.copy2(folder / "ligand.pdbqt", work / "ligand.pdbqt")
+        writer = csv.DictWriter(f, fieldnames=COLUMNS, extrasaction="ignore")
+        writer.writeheader()
+        previous = None
+        prep_error = None
+
+        def reject(row, exc, metrics=None):
+            excluded = isinstance(exc, Excluded)
+            summary["excluded" if excluded else "failed"] += 1
+            if excluded:
+                reasons[str(exc)] += 1
+            writer.writerow(
+                dict(
+                    row,
+                    **(metrics or {}),
+                    status="excluded" if excluded else "failed",
+                    detail=str(exc)[:500],
+                )
+            )
+            f.flush()
+
+        eligible = []
+        notify(
+            "카탈로그 품질 기준 적용",
+            phase="compute",
+            screen=summary,
+        )
+        for row in rows:
+            try:
+                catalog_check(row)
+                eligible.append(row)
+            except Excluded as exc:
+                summary["attempted"] += 1
+                reject(row, exc)
+
+        def qualified():
+            # Rank several inspected structures before spending time on a Vina run.
+            order = quick_order(eligible) if quick else iter(eligible)
+            batch = []
+            for row in order:
+                if (folder / "cancel").exists() or (
+                    quick and summary["inspected"] >= QUICK_TRIES
+                ):
+                    break
+                summary["inspected"] += 1
+                summary["attempted"] += 1
+                notify(
+                    row["sid"].upper() + " · 구조·포켓 검사",
+                    screen=summary,
+                    phase="compute",
+                )
+                try:
+                    site = inspect_site(row, req["accession"])
+                except (ValueError, RuntimeError, requests.RequestException) as exc:
+                    reject(row, exc)
+                    continue
+                pending[row["id"]] = (row, site[0])
+                if not quick:
+                    yield row, site
+                    continue
+                batch.append((row, site))
+                if len(batch) == QUALITY_BATCH:
+                    yield from sorted(batch, key=quality_order)
+                    batch.clear()
+            yield from sorted(batch, key=quality_order)
+
+        for row, site in qualified():
+            if (folder / "cancel").exists():
+                break
+            pending.pop(row["id"])
+            sid = row["sid"]
+            notify(
+                sid.upper() + " · 수용체 및 검색 박스 준비",
+                phase="compute",
+                screen=summary,
+            )
+            key = (row["kind"], sid)
+            try:
+                if key != previous:
+                    previous = key
+                    prep_error = None
+                    present = None
+                if prep_error:
+                    raise ValueError(prep_error)
+                geo, pdb = site_geometry(row, req["accession"])
+                if present is None:
+                    try:
+                        present = prepare_receptor(work, pdb)
+                        prepared = prepared_environment(work, present)
+                    except (ValueError, subprocess.TimeoutExpired) as exc:
+                        prep_error = str(exc)
+                        raise
+                summary["docked"] += 1
+                label = f"{sid.upper()} · {row['method']} {row['label']}"
+                (work / "vina.log").unlink(missing_ok=True)
+                notify(
+                    label + " · Vina 도킹 중",
+                    phase="dock",
+                    vina_log=f"{work.name}/vina.log",
+                    screen=summary,
+                )
+                result = dock_site(work, req, row, geo, diameter, present, pdb)
+                notify(
+                    label + " · 도킹 포즈 접촉 검사",
+                    phase="compute",
+                    screen=summary,
+                )
+                select_poses(work, result, site, prepared)
+            except (
+                ValueError,
+                RuntimeError,
+                requests.RequestException,
+                subprocess.TimeoutExpired,
+            ) as exc:
+                reject(row, exc, site[0])
+                continue
+            dispersion = pose_dispersion(work / "poses.pdbqt", len(result["energies"]))
+            result["quality"].update(dispersion)
+            score = result["energies"][0]
+            summary["completed"] += 1
+            writer.writerow(
+                dict(row, **result["quality"], status="complete", vina_kcal_mol=score)
+            )
+            f.flush()
+            entry = {k: row[k] for k in ("id", "kind", "sid", "method", "label")}
+            entry.update(dispersion)
+            entry["energy"] = score
+            top.append(entry)
+            top.sort(key=lambda item: (item["energy"], item["id"]))
+            if len(top) > 10:
+                dropped = top.pop()
+                (views / f"{dropped['id']}.json").unlink(missing_ok=True)
+            if entry in top:
+                pose = (work / "poses.pdbqt").read_text().split("ENDMDL", 1)[0]
+                (views / f"{row['id']}.json").write_text(
+                    json.dumps(
+                        {
+                            "pocket_id": row["id"],
+                            "structure": pdb,
+                            "selection": geo["selection"],
+                            "pose": pose,
+                            "source": "original",
+                        }
+                    )
+                )
+            if best is None or (score, row["id"]) < (
+                best["energies"][0],
+                best["pocket"]["id"],
+            ):
+                best = result
+                for filename in RECEPTOR_FILES + POSE_FILES:
+                    shutil.copyfile(work / filename, folder / filename)
+            if quick and summary["completed"] >= QUICK_SUCCESSES:
+                break
+        for row, metrics in pending.values():
+            writer.writerow(
+                dict(
+                    row,
+                    **metrics,
+                    status="qualified_not_run",
+                    detail="좌표 검사 통과 · 비교 예산 또는 중단으로 미실행",
+                )
+            )
+        summary["qualified_unused"] = len(pending)
+        summary["reasons"] = reasons.most_common(3)
+        summary["stopped"] = (folder / "cancel").exists()
+    if best is None:
+        if batch_progress is not None:
+            reason = " · ".join(label for label, _ in summary["reasons"])
+            if summary["failed"]:
+                raise RuntimeError(
+                    f"대표 포즈 없음 · 후보 {summary['failed']}개 계산 실패. {reason}"
+                )
+            raise Excluded("품질 통과 포즈 없음 · " + reason)
+        state(
+            folder,
+            "cancelled"
+            if summary["stopped"]
+            else ("failed" if summary["failed"] else "no_match"),
+            "비교 중단" if summary["stopped"] else "추천할 후보 없음",
+            screen=summary,
+            error="검사한 후보 중 추천할 포즈가 없습니다. 제외·실패 사유는 비교 CSV에서 확인하세요.",
+        )
+        return
+    best["comparison"] = dict(
+        summary,
+        top=top,
+        criterion="Lowest Vina score among poses passing structure, pocket, target-contact and clash checks; ties by pocket ID.",
+    )
+    if batch_progress is not None:
+        return best
+    best["structure_title"] = structure_title(best["pocket"])
+    finish(folder, best, screen=summary, winner=top[0], top=top)

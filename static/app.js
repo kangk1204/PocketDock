@@ -1,0 +1,1258 @@
+"use strict";
+const $ = (id) => document.getElementById(id);
+let target = null,
+  structures = [],
+  pockets = [],
+  selected = null,
+  geo = null,
+  ligandMode = "smiles";
+let viewer = null,
+  poseModel = null,
+  proteinText = "",
+  runId = null,
+  busy = false;
+let generation = 0,
+  queryVersion = 0,
+  resultVersion = 0,
+  pollTimer = null;
+let bestViewer = null,
+  scope = null;
+function automatic() {
+  return $("runMode").value !== "manual";
+}
+function modeInfo() {
+  const value = $("runMode").value;
+  $("quickReason").hidden = value !== "auto";
+  $("manualFields").hidden = automatic();
+  $("manualView").hidden = automatic();
+  $("autoPanel").hidden = !automatic();
+  $("autoOutput").hidden = !automatic();
+  $("modeNote").textContent =
+    value === "auto"
+      ? "품질 기준을 통과한 구조를 비교하고 적합한 포즈를 자동 선택합니다."
+      : value === "all"
+        ? "등록된 모든 후보를 순서대로 시도합니다. 후보가 많으면 오래 걸리며 실행 중 중단할 수 있습니다."
+        : "직접 고른 구조와 포켓 한 곳에 도킹합니다.";
+  $("coverageText").textContent =
+    scope && target
+      ? target.genes.split(" ")[0] +
+        " · 구조 " +
+        scope.structures.toLocaleString() +
+        "개 · 포켓 후보 " +
+        scope.pockets.toLocaleString() +
+        "개"
+      : "표적 단백질을 선택하세요.";
+  if (
+    busy &&
+    $("progressPanel").dataset.active === "true" &&
+    $("progressPanel").open
+  )
+    return;
+  $("launch").textContent =
+    value === "auto"
+      ? "▷  자동 비교 실행"
+      : value === "all"
+        ? "▷  전체 비교 실행"
+        : "▷  선택한 포켓 도킹";
+}
+function placeResults(isAuto) {
+  if (isAuto && automatic()) $("autoOutput").append($("results"));
+  else $("manualOutput").append($("results"));
+}
+let submitting = false,
+  progressStart = 0,
+  progressEnd = 0,
+  trackingClock = false;
+const jobLabels = {
+  loading: "상태 확인 중",
+  submitting: "접수 요청 중",
+  queued: "대기열에서 대기 중",
+  running: "계산 진행 중",
+  complete: "계산 완료",
+  failed: "실행 실패",
+  cancelled: "비교 중단",
+  no_match: "추천할 후보 없음",
+};
+function elapsedTime() {
+  if (!progressStart) return "";
+  const secs = Math.max(
+    0,
+    Math.floor(((progressEnd || Date.now()) - progressStart) / 1000),
+  );
+  return (
+    "경과 " +
+    Math.floor(secs / 60) +
+    "분 " +
+    String(secs % 60).padStart(2, "0") +
+    "초"
+  );
+}
+setInterval(() => {
+  if (trackingClock) $("elapsed").textContent = elapsedTime();
+}, 1000);
+let cancelState = "";
+function showProgress(job, record) {
+  const active = ["loading", "submitting", "queued", "running"].includes(
+    job.status,
+  );
+  const panel = $("progressPanel");
+  if (active && !panel.open) {
+    cancelState = "";
+    $("stopNote").hidden = true;
+    $("progressLog").open = false;
+    delete panel.dataset.phase;
+    panel.showModal();
+    $("progressTitle").focus();
+  }
+  panel.dataset.active = String(active);
+  trackingClock = active;
+  progressStart = job.submitted_at ? job.submitted_at * 1000 : record.date;
+  progressEnd = active ? 0 : (job.updated_at || 0) * 1000;
+  $("elapsed").textContent = active || progressEnd ? elapsedTime() : "";
+  const stopping = active && (job.cancel_requested || cancelState === "sent");
+  const label = stopping
+    ? "중단 요청됨"
+    : job.screen?.stopped && job.status === "complete"
+      ? "중단 전 계산 결과 저장 완료"
+      : jobLabels[job.status] || job.status;
+  const title = record.name + " · " + label;
+  if ($("progressStatus").textContent !== title)
+    $("progressStatus").textContent = title;
+  const step = stopping
+    ? "중단을 요청했습니다. " + job.step
+    : [job.step, job.error].filter(Boolean).join(" · ");
+  if ($("progressStep").textContent !== step)
+    $("progressStep").textContent = step;
+  panel.dataset.status = job.status;
+  $("connectionNote").hidden = true;
+  const phase =
+    job.status === "loading"
+      ? 0
+      : active
+        ? job.phase === "save"
+          ? 3
+          : ["compute", "dock"].includes(job.phase) || job.screen
+            ? 2
+            : job.status === "running"
+              ? 1
+              : 0
+        : ["complete", "no_match"].includes(job.status)
+          ? 3
+          : Number(panel.dataset.phase || 0);
+  panel.dataset.phase = phase;
+  [...$("progressPhases").children].forEach((item, i) => {
+    item.className = i === phase ? "current" : i < phase ? "past" : "";
+    if (i === phase) item.setAttribute("aria-current", "step");
+    else item.removeAttribute("aria-current");
+  });
+  $("vinaMeter").hidden = job.phase !== "dock";
+  if (Number.isFinite(job.vina_percent)) {
+    $("vinaProgress").value = job.vina_percent;
+    $("vinaValue").textContent = job.vina_percent + "%";
+  } else {
+    $("vinaProgress").removeAttribute("value");
+    $("vinaValue").textContent = "준비 중";
+  }
+  const c = job.screen;
+  $("progressCounts").hidden = !c;
+  if (c) {
+    const metrics = [
+      ["좌표 검사", c.inspected ?? c.attempted],
+      ["도킹 시도", c.docked ?? c.attempted],
+      ["품질 통과", c.completed],
+      ["제외", c.excluded ?? 0],
+    ];
+    $("progressCounts").replaceChildren(
+      ...metrics.map(([label, count]) => {
+        const item = el("span", label);
+        item.prepend(el("b", Number(count || 0).toLocaleString()));
+        return item;
+      }),
+    );
+  }
+  $("progressLog").hidden = !job.recent_steps?.length;
+  if (job.recent_steps) {
+    const log = job.recent_steps.map((e) => {
+      const line = el("li", "");
+      line.append(
+        el(
+          "time",
+          new Date(e.at * 1000).toLocaleTimeString("ko-KR", { hour12: false }),
+        ),
+        e.step,
+      );
+      return line;
+    });
+    $("progressEvents").replaceChildren(...log);
+  }
+  const canStop =
+    ["auto", "all"].includes(record.mode) &&
+    ["queued", "running"].includes(job.status);
+  $("stopJob").hidden = !canStop || cancelState === "confirm";
+  $("stopJob").disabled = stopping || cancelState === "sending";
+  $("stopJob").textContent = stopping
+    ? "중단 요청됨"
+    : cancelState === "sending"
+      ? "중단 요청 중…"
+      : "비교 중단";
+  $("stopConfirm").hidden = !canStop || stopping || cancelState !== "confirm";
+  if (!active || stopping) $("stopNote").hidden = true;
+  $("openResult").hidden = active;
+  $("openResult").textContent = !runId
+    ? "설정으로 돌아가기"
+    : job.status === "complete"
+      ? "결과 보기"
+      : "실행 내역 보기";
+  if (active) $("launch").textContent = label + "…";
+  else modeInfo();
+}
+const progressPanel = $("progressPanel");
+progressPanel.addEventListener("cancel", (event) => {
+  if (progressPanel.dataset.active === "true") event.preventDefault();
+});
+$("openResult").onclick = () => {
+  progressPanel.close();
+  if (runId) {
+    $("results").focus({ preventScroll: true });
+    $("results").scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+};
+$("stopJob").onclick = () => {
+  cancelState = "confirm";
+  $("stopNote").hidden = true;
+  $("stopJob").hidden = true;
+  $("stopConfirm").hidden = false;
+  $("keepRunning").focus();
+};
+$("keepRunning").onclick = () => {
+  cancelState = "";
+  $("stopConfirm").hidden = true;
+  $("stopJob").hidden = false;
+  $("stopJob").focus();
+};
+$("confirmStop").onclick = async () => {
+  if (cancelState !== "confirm" || !busy || !runId) return;
+  const id = runId;
+  cancelState = "sending";
+  $("stopConfirm").hidden = true;
+  $("stopJob").hidden = false;
+  $("stopJob").disabled = true;
+  $("stopJob").textContent = "중단 요청 중…";
+  try {
+    await api("/api/jobs/" + id + "/cancel", {
+      method: "POST",
+      signal: AbortSignal.timeout(10000),
+    });
+    if (id === runId && busy) cancelState = "sent";
+  } catch {
+    if (id === runId && busy) {
+      cancelState = "";
+      $("stopNote").hidden = false;
+      $("stopNote").textContent =
+        "중단 접수 여부를 다시 확인합니다. 계산이 계속되면 중단을 다시 요청할 수 있습니다.";
+    }
+  }
+};
+let records;
+function validRecord(r) {
+  return (
+    r &&
+    /^[0-9a-f]{32}$/.test(r.id) &&
+    typeof r.sid === "string" &&
+    typeof r.name === "string" &&
+    Number.isFinite(r.date)
+  );
+}
+try {
+  records = JSON.parse(localStorage.getItem("pocketdock.jobs") || "[]").filter(
+    validRecord,
+  );
+} catch {
+  records = [];
+}
+function save() {
+  try {
+    localStorage.setItem("pocketdock.jobs", JSON.stringify(records));
+  } catch {
+    /* Keep tracking in memory if browser storage is unavailable. */
+  }
+  $("runCount").textContent = records.length;
+}
+function el(tag, text, cls) {
+  const n = document.createElement(tag);
+  n.textContent = text;
+  if (cls) n.className = cls;
+  return n;
+}
+async function api(path, options) {
+  const response = await fetch(path, options);
+  if (!response.ok) {
+    const e = await response.json().catch(() => ({}));
+    const error = Error(
+      typeof e.detail === "string" ? e.detail : "요청을 처리할 수 없습니다.",
+    );
+    error.hasDetail = typeof e.detail === "string";
+    error.status = response.status;
+    throw error;
+  }
+  return response.json();
+}
+function updateLaunch() {
+  const ligand =
+    ligandMode === "smiles" ? $("smiles").value.trim() : $("sdf").files[0];
+  $("launch").disabled =
+    busy ||
+    submitting ||
+    (automatic() ? !target || !scope : !geo) ||
+    !ligand ||
+    !$("exhaust").checkValidity() ||
+    !$("padding").checkValidity();
+}
+function clearSite() {
+  $("metricLabel").textContent = "HOTPocket 점수";
+  selected = null;
+  geo = null;
+  $("message").textContent = "";
+  ["mScore", "mResidues", "method"].forEach((id) => ($(id).textContent = "—"));
+  $("pocketDetails").textContent =
+    "포켓을 선택하면 잔기와 중심 좌표가 표시됩니다.";
+  updateLaunch();
+}
+function clearDisplay() {
+  if (viewer) {
+    viewer.removeAllModels();
+    viewer.render();
+  }
+  poseModel = null;
+  proteinText = "";
+  $("poseLegend").hidden = true;
+  $("mId").textContent = "—";
+  $("viewName").textContent = "구조 선택";
+}
+function resetResults() {
+  if (busy || submitting) return;
+  trackingClock = false;
+  if (progressPanel.open) progressPanel.close();
+  resultVersion++;
+  clearTimeout(pollTimer);
+  runId = null;
+  busy = false;
+  $("results").hidden = true;
+  updateLaunch();
+}
+function renderStructure(reset = false) {
+  if (!viewer || !proteinText) return;
+  viewer.setStyle(
+    { model: 0 },
+    { cartoon: { color: "#72c7b7", thickness: 0.34 } },
+  );
+  if (geo) {
+    const selection = {
+      model: 0,
+      or: geo.selection.map((r) =>
+        r.icode ? r : { chain: r.chain, resi: r.resi },
+      ),
+    };
+    viewer.addStyle(selection, {
+      stick: { color: "#ffb459", radius: 0.19 },
+      cartoon: { color: "#e8aa59" },
+    });
+  }
+  if (reset) {
+    viewer.zoomTo({ model: 0 });
+    viewer.rotate(17, "y");
+    viewer.rotate(40, "z");
+    viewer.zoom(1.15);
+  }
+  viewer.render();
+}
+async function choosePocket(index) {
+  const stamp = ++generation;
+  resetResults();
+  clearSite();
+  if (poseModel && viewer) {
+    viewer.removeModel(poseModel);
+    poseModel = null;
+    $("poseLegend").hidden = true;
+  }
+  const row = pockets[index];
+  if (!row) {
+    renderStructure();
+    return;
+  }
+  selected = row;
+  try {
+    const value = await api("/api/geometry/" + target.acc + "/" + row.id);
+    if (stamp !== generation) return;
+    geo = value;
+    $("mResidues").textContent = geo.selection.length + "개";
+    const observed = row.method === "BioLiP2";
+    $("metricLabel").textContent = observed ? "관찰 리간드" : "HOTPocket 점수";
+    $("mScore").textContent = observed
+      ? row.label
+      : Number(row.score).toFixed(3);
+    $("method").textContent = row.method === "prank" ? "P2Rank" : row.method;
+    $("pocketDetails").replaceChildren(
+      el(
+        "div",
+        "중심 좌표 (Å)   " +
+          geo.center.map((v) => v.toFixed(2)).join("   /   "),
+      ),
+      el("div", row.residues, "reslist"),
+    );
+    if (row.kind === "AF2")
+      $("pocketDetails").append(
+        el("div", "평균 pLDDT " + Number(row.confidence).toFixed(1)),
+      );
+    renderStructure();
+    updateLaunch();
+  } catch (e) {
+    if (generation === stamp) $("message").textContent = e.message;
+  }
+}
+async function chooseStructure(index) {
+  const stamp = ++generation;
+  resetResults();
+  clearSite();
+  clearDisplay();
+  $("pocket").replaceChildren();
+  $("pocket").disabled = true;
+  const item = structures[index];
+  if (!item) return;
+  const path = [target.acc, item.kind, item.sid].join("/");
+  $("viewSource").textContent =
+    item.kind === "PDB" ? "EXPERIMENTAL · PDB" : "PREDICTED · ALPHAFOLD V1";
+  $("viewName").textContent = target.genes.split(" ")[0] || target.acc;
+  $("viewerMessage").textContent = "구조와 포켓을 불러오는 중…";
+  try {
+    const rows = await api("/api/pockets/" + path);
+    if (generation !== stamp) return;
+    const resp = await fetch("/api/structure/" + path);
+    if (!resp.ok) throw Error("구조 좌표를 불러올 수 없습니다.");
+    const pdb = await resp.text();
+    if (generation !== stamp) return;
+    proteinText = pdb;
+    pockets = rows;
+    $("mId").textContent = item.sid.toUpperCase();
+    $("viewerMessage").textContent = "";
+    if (viewer) {
+      viewer.addModel(pdb, "pdb");
+      renderStructure(true);
+    } else {
+      $("viewerMessage").textContent = "3D 표시에는 WebGL이 필요합니다.";
+    }
+    if (!rows.length) {
+      $("pocket").add(new Option("매핑된 포켓 없음", ""));
+      $("message").textContent =
+        "이 구조에 표적 잔기가 확인된 포켓이 없습니다. 다른 구조를 선택하세요.";
+      return;
+    }
+    rows.forEach((r, i) => {
+      const method = r.method === "prank" ? "P2Rank" : r.method;
+      const label =
+        r.method === "BioLiP2"
+          ? "실험 · " + r.label
+          : method + " · " + Number(r.score).toFixed(3);
+      $("pocket").add(new Option(i + 1 + " · " + label, i));
+    });
+    $("pocket").disabled = false;
+    await choosePocket(0);
+  } catch (e) {
+    if (generation === stamp) {
+      $("message").textContent = e.message;
+      $("viewerMessage").textContent = "구조 로드 실패";
+    }
+  }
+}
+async function chooseTarget(row, preferred, restoring = false) {
+  queryVersion++;
+  const stamp = ++generation;
+  target = row;
+  scope = null;
+  modeInfo();
+  if (!restoring) resetResults();
+  clearSite();
+  clearDisplay();
+  $("matches").hidden = true;
+  $("search").value = row.genes.split(" ")[0] || row.acc;
+  $("targetNote").textContent = row.acc + " · " + row.name;
+  $("pocket").replaceChildren();
+  $("pocket").disabled = true;
+  $("struc").replaceChildren();
+  $("struc").disabled = true;
+  try {
+    const counts = await api("/api/coverage/" + row.acc);
+    if (stamp !== generation) return;
+    scope = counts;
+    modeInfo();
+    updateLaunch();
+    if (automatic()) return;
+    const items = await api("/api/structures/" + row.acc);
+    if (stamp !== generation) return;
+    structures = items;
+    structures.forEach((s, i) =>
+      $("struc").add(
+        new Option(
+          s.kind +
+            " · " +
+            s.sid.toUpperCase() +
+            (s.observed ? " · 실험 포켓" : ""),
+          i,
+        ),
+      ),
+    );
+    $("struc").disabled = !items.length;
+    const i = Math.max(
+      0,
+      items.findIndex((s) => s.sid === preferred),
+    );
+    $("struc").selectedIndex = i;
+    await chooseStructure(i);
+  } catch (e) {
+    if (stamp === generation) $("message").textContent = e.message;
+  }
+}
+$("runMode").onchange = () => {
+  resetResults();
+  modeInfo();
+  if (target) chooseTarget(target);
+  else updateLaunch();
+};
+let searchTimer;
+$("search").oninput = () => {
+  const version = ++queryVersion,
+    q = $("search").value.trim();
+  ++generation;
+  target = null;
+  scope = null;
+  modeInfo();
+  resetResults();
+  clearSite();
+  clearDisplay();
+  $("struc").replaceChildren();
+  $("pocket").replaceChildren();
+  $("struc").disabled = $("pocket").disabled = true;
+  $("targetNote").textContent = "검색 결과에서 표적을 선택하세요.";
+  $("matches").hidden = true;
+  clearTimeout(searchTimer);
+  if (!q) return;
+  searchTimer = setTimeout(async () => {
+    try {
+      const rows = await api("/api/proteins?q=" + encodeURIComponent(q));
+      if (queryVersion !== version) return;
+      $("matches").replaceChildren();
+      $("matches").hidden = false;
+      for (const r of rows) {
+        const b = el("button", r.genes.split(" ")[0] + " · " + r.acc);
+        b.append(el("div", r.name, "note"));
+        b.onclick = () => chooseTarget(r);
+        $("matches").append(b);
+      }
+      if (!rows.length)
+        $("matches").append(
+          el("div", "일치하는 인간 단백질이 없습니다.", "note"),
+        );
+    } catch (e) {
+      if (queryVersion === version) $("message").textContent = e.message;
+    }
+  }, 200);
+};
+$("search").onkeydown = (e) => {
+  if (e.key === "Enter" && !$("matches").hidden)
+    $("matches").querySelector("button")?.click();
+};
+$("struc").onchange = (e) => chooseStructure(Number(e.target.value));
+$("pocket").onchange = (e) => choosePocket(Number(e.target.value));
+$("reset").onclick = () => renderStructure(true);
+function mode(value) {
+  ligandMode = value;
+  const smi = value === "smiles";
+  $("smiles").hidden = !smi;
+  $("upload").hidden = smi;
+  $("example").hidden = !smi;
+  $("smilesMode").classList.toggle("on", smi);
+  $("sdfMode").classList.toggle("on", !smi);
+  updateLaunch();
+}
+$("smilesMode").onclick = () => mode("smiles");
+$("sdfMode").onclick = () => mode("sdf");
+$("example").onclick = () => {
+  $("smiles").value = "Cn1c(=O)c2c(ncn2C)n(C)c1=O";
+  updateLaunch();
+};
+["smiles", "sdf", "exhaust", "padding"].forEach((id) =>
+  $(id).addEventListener("input", updateLaunch),
+);
+function historyTab(active) {
+  $("workspace").hidden = active;
+  $("history").hidden = !active;
+  $("results").hidden = active || !runId;
+  $("runsTab").classList.toggle("current", active);
+  $("workTab").classList.toggle("current", !active);
+  $("breadcrumb").textContent = active ? "실행 기록" : "워크벤치";
+  $("title").textContent = active ? "실행 기록" : "도킹 워크벤치";
+  if (active) {
+    $("historyList").replaceChildren();
+    if (!records.length)
+      $("historyList").append(el("p", "아직 실행한 도킹이 없습니다.", "note"));
+    for (const r of records) {
+      const b = el(
+        "button",
+        r.name +
+          " · " +
+          r.sid.toUpperCase() +
+          " · " +
+          new Date(r.date).toLocaleString("ko-KR"),
+      );
+      const badge = el("span", jobLabels[r.status] || "상태 확인", "note");
+      badge.dataset.job = r.id;
+      b.append(document.createElement("br"), badge);
+      b.onclick = () => {
+        historyTab(false);
+        observe(r.id);
+      };
+      $("historyList").append(b);
+    }
+  } else if (viewer) {
+    viewer.resize();
+    viewer.render();
+  }
+}
+$("runsTab").onclick = () => historyTab(true);
+$("workTab").onclick = () => historyTab(false);
+function fileLink(id, filename, label) {
+  const link = el("a", label);
+  link.href = "/api/jobs/" + id + "/" + filename;
+  link.download = filename;
+  return link;
+}
+async function showInteractions(body, id, stamp, saved) {
+  const section = el("section", "", "contact-report");
+  section.append(el("h3", "대표 포즈의 잔기 접촉"));
+  body.append(section);
+  try {
+    const r =
+      saved ||
+      (await api("/api/jobs/" + id + "/interactions.json", {
+        signal: AbortSignal.timeout(20000),
+      }));
+    if (stamp !== resultVersion) return;
+    const metrics = el("dl", "", "contact-metrics");
+    for (const [label, value] of [
+      ["최단 원자 거리", r.min_distance_A.toFixed(2) + " Å"],
+      ["접촉 잔기", r.residues.length + "개"],
+      ["수소결합 후보", r.polar_pairs.length + "쌍"],
+      ["입체 충돌 경고", r.clash_pairs + "쌍"],
+    ]) {
+      const group = el("div", "");
+      group.append(el("dt", label), el("dd", value));
+      if (label === "입체 충돌 경고" && r.clash_pairs > 0)
+        group.className = "clash-warning";
+      metrics.append(group);
+    }
+    section.append(
+      metrics,
+      el(
+        "p",
+        "리간드 각 중원자에서 가장 가까운 단백질 중원자까지 거리의 중앙값은 " +
+          r.median_nearest_A.toFixed(2) +
+          " Å입니다.",
+        "note",
+      ),
+    );
+    if (r.polar_pairs.length) {
+      section.append(el("h4", "수소결합 후보 원자쌍"));
+      const list = el("ul", "");
+      for (const pair of r.polar_pairs) {
+        const direction =
+          pair.donor_sides.length === 2
+            ? "양방향 가능"
+            : pair.donor_sides[0] === "protein"
+              ? "단백질이 공여체"
+              : "리간드가 공여체";
+        list.append(
+          el(
+            "li",
+            pair.residue +
+              " " +
+              pair.protein_atom +
+              " ↔ 리간드 " +
+              pair.ligand_atom +
+              " · " +
+              pair.distance_A.toFixed(2) +
+              " Å · " +
+              direction,
+          ),
+        );
+      }
+      section.append(list);
+    }
+    if (r.residues.length) {
+      const details = el("details", "");
+      details.append(
+        el(
+          "summary",
+          "잔기별 거리와 접촉 포즈 수 · " + r.residues.length + "개 잔기",
+        ),
+      );
+      const table = el("table", "");
+      const head = table.createTHead().insertRow();
+      for (const col of [
+        "체인·잔기",
+        "단백질 ↔ 리간드 원자",
+        "최단거리",
+        "접촉 포즈",
+      ])
+        head.append(el("th", col));
+      for (const row of r.residues) {
+        const tr = table.insertRow();
+        for (const cell of [
+          row.residue,
+          row.protein_atom + " ↔ " + row.ligand_atom,
+          row.distance_A.toFixed(2) + " Å",
+          row.contact_poses + " / " + r.pose_count,
+        ])
+          tr.insertCell().textContent = cell;
+      }
+      details.append(table);
+      section.append(details);
+    }
+    const method = el("details", "");
+    method.append(
+      el("summary", "계산 기준과 해석"),
+      el(
+        "p",
+        "도킹에 사용한 수용체 전체에서 대표 포즈(저장 포즈 1)의 중원자 간 거리 4.5 Å 이내를 접촉으로 셉니다. 접촉 포즈 수는 같은 수용체에 저장된 포즈 중 해당 잔기와 접촉한 개수입니다. 용액에서의 점유율이나 결합력을 뜻하지 않습니다.",
+      ),
+      el(
+        "p",
+        "수소결합 후보는 준비된 N/O 공여체와 N/O 수용체가 3.5 Å 이내인 원자쌍입니다. 수소 방향을 최적화하거나 각도를 검증하지 않아 실제 수소결합 형성 여부는 추가 확인이 필요합니다.",
+      ),
+      el(
+        "p",
+        "중원자 간 거리가 두 원자의 반데르발스 반지름 합의 75% 미만이면 입체 충돌 경고로 집계합니다. 같은 화합물의 실험 결합 포즈와 대응 원자가 있어야 RMSD로 실험 자세 재현성을 평가할 수 있습니다.",
+      ),
+    );
+    section.append(method, fileLink(id, "interactions.json", "잔기 접촉 JSON"));
+  } catch (e) {
+    if (stamp === resultVersion)
+      section.append(
+        el("p", "잔기 접촉 분석을 불러오지 못했습니다. " + e.message, "note"),
+      );
+  }
+}
+async function showRepresentative(id, stamp, record, job) {
+  const base = "/api/jobs/" + id + "/";
+  const info = await api(base + "result.json");
+  if (stamp !== resultVersion) return;
+  const body = $("resultBody"),
+    w = job.winner;
+  body.prepend(
+    el(
+      "h3",
+      record.name +
+        " · " +
+        w.sid.toUpperCase() +
+        " · " +
+        w.energy.toFixed(2) +
+        " kcal/mol",
+      "winner",
+    ),
+  );
+  const site =
+    w.method === "BioLiP2"
+      ? "실험 관찰 리간드 " + w.label
+      : "예측 포켓 " + w.method + " · " + w.label;
+  body.append(
+    el("p", w.kind + " · " + site + " · " + info.structure_title, "note"),
+    el(
+      "p",
+      "완료된 후보 중 가장 낮은 Vina 점수입니다. 실제 결합력과 표적에 대한 효과는 별도 검증이 필요합니다.",
+      "note",
+    ),
+  );
+  if (info.quality) {
+    const q = info.quality;
+    const measure =
+      w.kind === "AF2"
+        ? "포켓 평균 pLDDT " + q.mean_plddt
+        : "해상도 " + q.resolution + " Å";
+    body.append(
+      el(
+        "p",
+        measure +
+          " · 표적 잔기 " +
+          q.target_contacts +
+          "개와 접촉 · 포켓 4.5 Å 이내 리간드 중원자 " +
+          Math.round(q.pocket_contact_fraction * 100) +
+          "%",
+        "note",
+      ),
+    );
+  }
+  void showInteractions(body, id, stamp, info.interactions);
+  if (job.screen.stopped)
+    body.append(el("p", "중단 시점까지의 부분 결과입니다."));
+  const details = document.createElement("details");
+  // Open on arrival: this table is the result, not an appendix to it. Leaving it
+  // collapsed hid the per-candidate scores behind a click on the first screen.
+  details.open = true;
+  details.append(el("summary", "후보별 결과 · 상위 " + job.top.length + "개"));
+  const table = document.createElement("table"),
+    header = table.createTHead().insertRow();
+  header.append(
+    el("th", "구조"),
+    el("th", "포켓"),
+    el("th", "kcal/mol"),
+    el("th", "포즈 간 RMSD 중앙값 (Å)"),
+  );
+  table.className = "candidate-table";
+  const caption = el("p", "", "candidate-caption");
+  caption.setAttribute("role", "status");
+  let request;
+  async function selectCandidate(row) {
+    request?.abort();
+    const controller = new AbortController();
+    request = controller;
+    const current = () => stamp === resultVersion && request === controller;
+    const name = row.sid.toUpperCase() + " · " + row.method + " " + row.label;
+    for (const button of table.querySelectorAll("button")) {
+      button.setAttribute(
+        "aria-pressed",
+        String(button.dataset.pocket === String(row.id)),
+      );
+    }
+    $("bestStage").hidden = true;
+    caption.textContent = name + " · 좌표 로딩 중…";
+    try {
+      const data = await api(base + "candidates/" + row.id + "/view", {
+        signal: controller.signal,
+      });
+      if (!current()) return;
+      if (data.pocket_id !== row.id)
+        throw Error("선택한 후보와 좌표가 일치하지 않습니다.");
+      $("bestStage").hidden = false;
+      if (!bestViewer) bestViewer = createStructureViewer("bestViewer");
+      bestViewer.removeAllModels();
+      const receptor = bestViewer.addModel(data.structure, "pdb");
+      receptor.setStyle({}, { cartoon: { color: "#72c7b7" } });
+      const site = {
+        or: data.selection.map((r) =>
+          r.icode ? r : { chain: r.chain, resi: r.resi },
+        ),
+      };
+      bestViewer.addStyle(
+        { model: 0, ...site },
+        { stick: { color: "#ffb459", radius: 0.16 } },
+      );
+      let focus = { model: 0, ...site };
+      if (data.pose) {
+        const ligand = bestViewer.addModel(data.pose_sdf, "sdf");
+        ligand.setStyle({}, { stick: { color: "#ff69b0", radius: 0.3 } });
+        focus = { model: 1 };
+      }
+      bestViewer.resize();
+      bestViewer.zoomTo(focus);
+      bestViewer.zoom(0.55);
+      bestViewer.render();
+      const description =
+        data.source === "catalog"
+          ? "포켓 위치 · 이전 실행의 리간드 좌표 미보관"
+          : data.source === "recalculated"
+            ? "동일 조건으로 재계산한 포즈 1"
+            : "도킹 포즈 1";
+      caption.textContent = name + " · " + description;
+    } catch (error) {
+      if (!current()) return;
+      $("bestStage").hidden = true;
+      caption.textContent =
+        name + " · 구조를 표시할 수 없습니다. 행을 눌러 다시 시도하세요.";
+    }
+  }
+  const candidates = table.createTBody();
+  for (const r of job.top) {
+    const tr = candidates.insertRow();
+    const button = el("button", r.sid.toUpperCase(), "candidate-choice");
+    button.type = "button";
+    button.dataset.pocket = r.id;
+    button.setAttribute(
+      "aria-label",
+      r.sid.toUpperCase() + " " + r.method + " " + r.label + " 구조 보기",
+    );
+    tr.insertCell().append(button);
+    tr.onclick = () => selectCandidate(r);
+    tr.insertCell().textContent = r.method + " · " + r.label;
+    tr.insertCell().textContent = r.energy.toFixed(2);
+    const rmsd = tr.insertCell();
+    if (Number.isFinite(r.pose_rmsd_median_A)) {
+      rmsd.textContent =
+        r.pose_rmsd_median_A.toFixed(2) + " · " + r.pose_rmsd_n + "개 비교";
+    } else {
+      const reason = {
+        single_pose: "통과 포즈 1개",
+        symmetry_limit: "대칭 대응 한도 초과",
+        unavailable: "계산 불가",
+      };
+      rmsd.textContent =
+        "— " + (reason[r.pose_rmsd_status] || "이전 실행 · 좌표 미보관");
+    }
+  }
+  details.append(
+    table,
+    el(
+      "p",
+      "각 행에서 최저 점수의 통과 포즈를 기준으로 나머지 통과 포즈까지의 리간드 중원자 RMSD를 계산합니다. 값이 작을수록 이 실행에서 비슷한 자세가 나왔다는 뜻입니다. 실험 자세 재현성과 결합력은 별도 검증이 필요합니다.",
+      "note",
+    ),
+  );
+  body.append(
+    details,
+    fileLink(id, "result.zip", "대표 결과 ZIP"),
+    fileLink(id, "comparison.csv", "시도 내역 CSV"),
+    fileLink(id, "poses.pdbqt", "대표 도킹 포즈"),
+    caption,
+  );
+  await selectCandidate(w);
+}
+async function observe(id) {
+  clearTimeout(pollTimer);
+  const stamp = ++resultVersion;
+  runId = id;
+  $("results").hidden = $("workspace").hidden;
+  const body = $("resultBody");
+  const record = records.find((r) => r.id === id);
+  placeResults(record?.mode === "auto" || record?.mode === "all");
+  $("bestStage").hidden = true;
+  let received = false;
+  try {
+    const job = await api("/api/jobs/" + id, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(10000),
+    });
+    received = true;
+    if (stamp !== resultVersion) return;
+    showProgress(job, record);
+    if (record.status !== job.status) {
+      record.status = job.status;
+      save();
+    }
+    const badge = $("historyList").querySelector('[data-job="' + id + '"]');
+    if (badge) badge.textContent = jobLabels[job.status] || job.status;
+    body.replaceChildren(el("p", job.step));
+    busy = job.status === "queued" || job.status === "running";
+    updateLaunch();
+    if (job.screen) {
+      const c = job.screen;
+      const counts =
+        "excluded" in c
+          ? "좌표 검사 " +
+            c.inspected +
+            " · 도킹 시도 " +
+            c.docked +
+            " · 최종 통과 " +
+            c.completed +
+            " · 품질 제외 " +
+            c.excluded.toLocaleString() +
+            " · 실행 실패 " +
+            c.failed
+          : "시도 " +
+            c.attempted +
+            " · 성공 " +
+            c.completed +
+            " · 실패 " +
+            c.failed;
+      body.append(
+        el(
+          "p",
+          "전체 후보 " + c.total.toLocaleString() + "개 · " + counts,
+          "note",
+        ),
+      );
+      if (c.reasons?.length)
+        body.append(
+          el(
+            "p",
+            "주요 제외 사유 · " +
+              c.reasons.map(([why, n]) => why + " (" + n + "개)").join(" / "),
+            "note",
+          ),
+        );
+    }
+    if (busy) {
+      pollTimer = setTimeout(() => observe(id), 1000);
+      return;
+    }
+    if (["failed", "cancelled", "no_match"].includes(job.status)) {
+      if (job.error) body.append(el("div", job.error, "error"));
+      if (job.screen)
+        body.append(fileLink(id, "comparison.csv", "비교 내역 CSV"));
+      return;
+    }
+    if (job.winner) {
+      await showRepresentative(id, stamp, record, job);
+      return;
+    }
+    body.prepend(
+      el(
+        "div",
+        record.name +
+          " · " +
+          record.sid.toUpperCase() +
+          " · " +
+          new Date(record.date).toLocaleString("ko-KR"),
+        "note",
+      ),
+    );
+    const table = document.createElement("table"),
+      head = table.createTHead().insertRow();
+    head.append(
+      el("th", "포즈"),
+      el("th", "Vina 점수 (kcal/mol)"),
+      el("th", "포즈 1 대비 RMSD (Å)"),
+    );
+    job.energies.forEach((energy, i) => {
+      const r = table.insertRow();
+      r.insertCell().textContent = i + 1;
+      r.insertCell().textContent = energy.toFixed(3);
+      const value = job.pose_rmsd_values_A?.[i];
+      r.insertCell().textContent = Number.isFinite(value)
+        ? value.toFixed(2) + (i === 0 ? " (기준)" : "")
+        : "—";
+    });
+    body.append(
+      table,
+      el(
+        "p",
+        "같은 수용체 좌표계에서 각 포즈의 리간드 중원자가 포즈 1에서 얼마나 이동했는지 나타냅니다. 분자 대칭을 고려하며 리간드를 따로 정렬하지 않습니다.",
+        "note",
+      ),
+    );
+    if (!Array.isArray(job.pose_rmsd_values_A)) {
+      body.append(
+        el(
+          "p",
+          job.pose_rmsd_status === "symmetry_limit"
+            ? "대칭 원자 대응 수가 계산 한도를 넘어 RMSD를 표시할 수 없습니다."
+            : "저장된 포즈의 좌표 또는 원자 대응을 확인할 수 없어 RMSD를 표시할 수 없습니다.",
+          "note",
+        ),
+      );
+    }
+    void showInteractions(body, id, stamp);
+    for (const [file, label] of [
+      ["result.zip", "결과 전체 (.zip)"],
+      ["poses.pdbqt", "도킹 포즈 (.pdbqt)"],
+    ]) {
+      const a = el("a", label);
+      a.href = "/api/jobs/" + id + "/" + file;
+      a.download = file;
+      body.append(a);
+    }
+    if (
+      viewer &&
+      selected?.id === record.pocket &&
+      target?.acc === record.acc
+    ) {
+      const resp = await fetch("/api/jobs/" + id + "/pose.sdf");
+      if (!resp.ok) return;
+      const pose = await resp.text();
+      if (stamp !== resultVersion) return;
+      if (poseModel) viewer.removeModel(poseModel);
+      poseModel = viewer.addModel(pose, "sdf");
+      poseModel.setStyle({}, { stick: { color: "#ff69b0", radius: 0.25 } });
+      $("poseLegend").hidden = false;
+      viewer.render();
+    }
+  } catch (e) {
+    if (stamp === resultVersion) {
+      if (
+        !received &&
+        (!e.status || e.status >= 500 || [408, 429].includes(e.status))
+      ) {
+        if (!progressPanel.open && busy) {
+          showProgress(
+            { status: "loading", step: "서버에서 작업 상태를 조회합니다." },
+            record,
+          );
+        }
+        if (busy)
+          $("progressStatus").textContent =
+            record.name + " · 서버 연결 확인 중";
+        $("connectionNote").hidden = false;
+        $("connectionNote").textContent =
+          "마지막으로 확인한 단계입니다. 2초 뒤 작업 상태를 다시 조회합니다.";
+        pollTimer = setTimeout(() => observe(id), 2000);
+        return;
+      }
+      if (!received) {
+        record.status = "failed";
+        save();
+        showProgress({ status: "failed", step: e.message }, record);
+      }
+      body.replaceChildren(el("p", e.message, "error"));
+      busy = false;
+      updateLaunch();
+    }
+  }
+}
+const pendingKey = "pocketdock.pending";
+function persistPending(value) {
+  try {
+    if (value) sessionStorage.setItem(pendingKey, JSON.stringify(value));
+    else sessionStorage.removeItem(pendingKey);
+  } catch {
+    /* This tab can still track the request in memory. */
+  }
+}
+function submitFailed(record, e) {
+  submitting = busy = false;
+  showProgress({ status: "failed", step: e.message }, record);
+  $("message").textContent = e.message;
+  updateLaunch();
+}
+async function submitPending(pending, delay = 2000) {
+  const { data, record } = pending;
+  try {
+    const { id } = await api("/api/jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+      signal: AbortSignal.timeout(20000),
+    });
+    record.id = id;
+    records = [record, ...records.filter((r) => r.id !== id)];
+    save();
+    persistPending(null);
+    submitting = false;
+    showProgress(
+      { status: "queued", step: "서버가 작업을 접수했습니다." },
+      record,
+    );
+    await observe(id);
+  } catch (e) {
+    if (
+      !e.status ||
+      (e.status >= 500 && !([502, 507].includes(e.status) && e.hasDetail))
+    ) {
+      $("connectionNote").hidden = false;
+      $("connectionNote").textContent =
+        "접수 응답을 확인할 수 없습니다. " +
+        delay / 1000 +
+        "초 뒤 같은 요청 번호로 다시 확인합니다.";
+      pollTimer = setTimeout(
+        () => submitPending(pending, Math.min(16000, delay * 2)),
+        delay,
+      );
+    } else {
+      persistPending(null);
+      submitFailed(record, e);
+    }
+  }
+}
+$("launch").onclick = async () => {
+  if (busy || submitting || !target || (!automatic() && !selected)) return;
+  resetResults();
+  submitting = true;
+  busy = true;
+  updateLaunch();
+  $("message").textContent = "";
+  const row = selected,
+    acc = target.acc,
+    name = target.genes.split(" ")[0] || acc,
+    runMode = $("runMode").value,
+    submitted = Date.now();
+  showProgress(
+    { status: "submitting", step: "서버에 도킹 작업을 요청하고 있습니다." },
+    { name, date: submitted },
+  );
+
+  try {
+    if (ligandMode === "sdf" && $("sdf").files[0].size > 150000)
+      throw Error("SDF는 150 KB 이하로 올려 주세요.");
+    const data = {
+      accession: acc,
+      mode: runMode,
+      pocket: runMode === "manual" ? row.id : null,
+      format: ligandMode,
+      ligand:
+        ligandMode === "smiles"
+          ? $("smiles").value.trim()
+          : await $("sdf").files[0].text(),
+      exhaustiveness: Number($("exhaust").value),
+      padding: Number($("padding").value),
+    };
+    const id = crypto.randomUUID().replaceAll("-", "");
+    data.request_id = id;
+    const record = {
+      id,
+      acc,
+      name,
+      sid: runMode === "manual" ? row.sid : "자동 비교",
+      mode: runMode,
+      pocket: data.pocket,
+      date: submitted,
+      status: "queued",
+    };
+    const pending = { data, record };
+    persistPending(pending);
+    await submitPending(pending);
+  } catch (e) {
+    submitFailed({ name, date: submitted }, e);
+  }
+};
+(async () => {
+  try {
+    viewer = createStructureViewer("viewer", { antialias: true });
+    new ResizeObserver(() => {
+      viewer.resize();
+      viewer.render();
+    }).observe($("viewer"));
+  } catch {
+    viewer = null;
+  }
+  modeInfo();
+  if (location.hash === "#history") historyTab(true);
+  save();
+  const stamp = queryVersion;
+  let pending;
+  try {
+    const stored = JSON.parse(sessionStorage.getItem(pendingKey));
+    if (
+      validRecord(stored?.record) &&
+      stored.data?.request_id === stored.record.id
+    )
+      pending = stored;
+  } catch {
+    /* Ignore incomplete browser history. */
+  }
+  const recent =
+    pending?.record ||
+    records.find((r) => ["running", "queued"].includes(r.status)) ||
+    records[0];
+  if (recent && (pending || ["running", "queued"].includes(recent.status))) {
+    busy = true;
+    submitting = Boolean(pending);
+    showProgress(
+      {
+        status: "loading",
+        step: "이 탭의 실행 상태를 다시 확인하고 있습니다.",
+      },
+      recent,
+    );
+    updateLaunch();
+    if (pending) void submitPending(pending);
+    else void observe(recent.id);
+  }
+  try {
+    const hits = await api(
+      "/api/proteins?q=" + encodeURIComponent(recent?.acc || "BRD4"),
+      { signal: AbortSignal.timeout(8000) },
+    );
+    if (hits.length && stamp === queryVersion)
+      await chooseTarget(hits[0], recent?.sid || "2oss", true);
+  } catch (e) {
+    $("message").textContent = e.message;
+  }
+  if (recent && !pending && !runId && !submitting && !busy)
+    await observe(recent.id);
+})();
