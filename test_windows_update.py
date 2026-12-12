@@ -23,7 +23,7 @@ class WindowsUpdateTests(unittest.TestCase):
         (self.data / "notes").write_text("keep")
         self.args = self.home, self.data, self.local, self.desktop
 
-    def install(self, number, suffix="abcdef012345"):
+    def install(self, number, suffix="ba5126285a490beb90e82efb"):
         version = f"0.3.0-rc.{number}"
         folder = self.base / f"{version}-{suffix}"
         (folder / "tools").mkdir(parents=True)
@@ -36,13 +36,15 @@ class WindowsUpdateTests(unittest.TestCase):
     @patch.object(updater, "shortcut")
     def test_upgrade(self, shortcut):
         older = [self.install(9), self.install(10)]
-        self.install(11, "111111111111")
+        self.install(11, "1" * 24)
         self.install(12)
         self.install(8).joinpath("data").mkdir()
         self.install(7).joinpath("tools", "report.xlsx").touch()
         self.install(6).joinpath("runtime_paths.py").write_text('VERSION = "other"')
         self.install(5).joinpath("notes.txt").touch()
         self.install(4, "invalid")
+        self.install(4, "abcdef012345")
+        self.install(4, "1" * 25)
         self.install(3).joinpath("launcher.py").unlink()
 
         def move(folder):

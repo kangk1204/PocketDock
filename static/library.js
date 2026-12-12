@@ -1458,7 +1458,9 @@ async function loadCatalog() {
     $("members").classList.add("not-ready");
     $("catalogUpdate").hidden = !$("analysis").hidden || !$("archive").hidden;
     setText("catalogUpdate", state.stage === "unavailable" ?
-      (state.detail ? state.detail + " · " : "") + "목록 생성이 중단됐습니다. 연구팀 ZIP으로 복구할 수 있습니다." :
+      (state.detail?.includes("HTTP 403")
+        ? "외부 사이트에서 다운로드를 거부했습니다(HTTP 403). 아래에서 연구팀 ZIP을 열어 주세요. 앱을 다시 설치할 필요는 없습니다."
+        : (state.detail ? state.detail + " · " : "") + "목록 생성이 중단됐습니다. 연구팀 ZIP으로 복구할 수 있습니다.") :
       state.stage === "supplier" ? "공급사 재고 확인 중 · " + (state.confirmed_skus ?? 0) + "개 확인" :
       state.stage === "index" ? "구조 필터와 군집 계산 중입니다." :
       "화합물 목록을 준비하고 있습니다. 워크벤치는 지금 사용할 수 있습니다.");

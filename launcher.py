@@ -98,6 +98,24 @@ def open_when_ready(server, stop, installing):
     print("브라우저에서 직접 열어 주세요.", URL)
 
 
+def import_team_library():
+    folder = os.environ.get("POCKETDOCK_SETUP_DIR")
+    if not folder or not Path(folder).is_absolute() or (DATA / "libraries/current").exists():
+        return
+    from fastapi import HTTPException
+    from library_api import install_library
+
+    try:
+        with (Path(folder) / "PocketDock-Library-20261211.zip").open("rb") as stream:
+            payload = stream.read(2_000_001)
+        install_library(payload)
+        print("연구팀 화합물 목록을 불러왔습니다.", flush=True)
+    except FileNotFoundError:
+        return
+    except (HTTPException, OSError) as exc:
+        print("화합물 목록 ZIP을 열지 못했습니다.", getattr(exc, "detail", str(exc)), flush=True)
+
+
 def main():
     import msvcrt
 
@@ -140,6 +158,8 @@ def main():
             print("[3/4] 단백질 목록과 포켓 자료 준비 중 · 남은 시간은 현재 파일 기준입니다.", flush=True)
             run(sys.executable, "catalog.py")
         print("[4/4] 로컬 앱 시작 · 서버 창을 열어 두세요.", flush=True)
+        if sys.argv[1:] == ["--install"]:
+            import_team_library()
         if not (DATA / "libraries/current").exists():
             print(
                 "화합물 라이브러리를 준비합니다. 워크벤치는 먼저 사용할 수 있습니다.",
@@ -184,6 +204,12 @@ if __name__ == "__main__":
                 status = getattr(getattr(exc, "response", None), "status_code", None)
                 reason = f"HTTP {status}" if status else type(exc).__name__
                 (DATA / "library-error.txt").write_text(f"{step} 중 오류 ({reason})", encoding="utf-8")
+                if status == 403:
+                    raise SystemExit(
+                        "외부 사이트에서 화합물 자료 다운로드를 거부했습니다(HTTP 403). "
+                        "서버 창을 열어 두세요. 라이브러리 → 설정 → 화합물 목록 ZIP 열기에서 "
+                        "연구팀 Notion 2장의 ② 화합물 목록 ZIP을 선택하세요."
+                    ) from None
                 raise
     else:
         main()

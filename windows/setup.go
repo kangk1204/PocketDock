@@ -61,6 +61,7 @@ func install(check bool) error {
 	fmt.Println("Online setup requires at least 6 GB free space. Research files stay in LocalAppData/PocketDock/data.")
 	if !check {
 		fmt.Println("Close any running PocketDock server first. After startup, older installations will move to the Recycle Bin.")
+		fmt.Println("If the library is missing, a verified team ZIP beside Setup will be imported first.")
 		fmt.Print("Install and start PocketDock? [y/N] ")
 		input, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 		if strings.ToLower(strings.TrimSpace(input)) != "y" {
@@ -88,6 +89,9 @@ func install(check bool) error {
 		cmd.Args = append(cmd.Args, "--check")
 	} else {
 		cmd.Args = append(cmd.Args, "--install")
+		if exe, err := os.Executable(); err == nil {
+			cmd.Env = append(os.Environ(), "POCKETDOCK_SETUP_DIR="+filepath.Dir(exe))
+		}
 	}
 	cmd.Dir = target
 	cmd.Stdout = os.Stdout

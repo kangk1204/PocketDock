@@ -48,6 +48,28 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(conflict.exception.status_code, 409)
             self.assertEqual(current.read_text(), "existing")
 
+    def test_setup_imports_only_verified_team_zip_when_missing(self):
+        import launcher
+        import library_api
+        import os
+
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, POCKETDOCK_SETUP_DIR=tmp), \
+                patch.object(launcher, "DATA", Path(tmp)), patch.object(library_api, "DIR", Path(tmp) / "libraries"):
+            current = Path(tmp) / "libraries/current"
+            launcher.import_team_library()
+            self.assertFalse(current.exists())
+            (Path(tmp) / "PocketDock-Library-20261211.zip").write_bytes(b"invalid")
+            launcher.import_team_library()
+            self.assertFalse(current.exists())
+            with patch.object(library_api, "install_library") as install:
+                launcher.import_team_library()
+                install.assert_called_once_with(b"invalid")
+                current.parent.mkdir()
+                current.write_text("existing")
+                launcher.import_team_library()
+                install.assert_called_once()
+                self.assertEqual(current.read_text(), "existing")
+
     def test_tampered_pose_or_wrong_selection(self):
         digest = hashlib.sha256(b"pose").hexdigest()
         with patch("library_runs.first_pose_sdf", return_value="sdf") as convert:

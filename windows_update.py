@@ -15,7 +15,7 @@ def linked(path):
 
 
 def release(folder):
-    match = re.fullmatch(r"([0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+)-[a-f0-9]{12}", folder.name)
+    match = re.fullmatch(r"([0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+)-[a-f0-9]{24}", folder.name)
     if not match or linked(folder) or not folder.is_dir():
         return None
     for name in ("runtime_paths.py", "launcher.py", "requirements.lock", "PocketDock.cmd", "tools/uv.exe"):
