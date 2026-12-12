@@ -193,7 +193,7 @@ def dock_site(folder, req, row, geo, diameter, present, pdb, fixed_size=None):
         )
     options = dict(zip(("center_x", "center_y", "center_z"), geo["center"]))
     options.update(dict(zip(("size_x", "size_y", "size_z"), size)))
-    options.update(exhaustiveness=req["exhaustiveness"], num_modes=9, seed=42, cpu=2)
+    options.update(exhaustiveness=req["exhaustiveness"], num_modes=9, seed=42, cpu=req.get("cpu", 2))
     (folder / "vina.conf").write_text(
         "\n".join(f"{k} = {v}" for k, v in options.items()) + "\n"
     )

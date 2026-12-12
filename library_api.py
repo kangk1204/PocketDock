@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import sqlite3
 import tempfile
 import time
 import uuid
@@ -123,17 +124,17 @@ def install_library(payload):
     return {"version": LIBRARY_VERSION}
 
 
-def register(app, queue, slots):
+def register(app, queue, slots, worker=runs.run):
     router = APIRouter(prefix="/api/library")
-    lock = RLock()
+    lock = queue.lock if queue is not None else RLock()
 
-    def dispatch(job):
+    def dispatch(job, restore=False):
         if not slots.acquire(blocking=False):
             raise HTTPException(429, "작업 대기열이 가득 찼습니다.")
         try:
-            task = queue.submit("library", job, runs.run, job)
+            task = queue.submit("library", job, worker, job, restore=restore)
             task.add_done_callback(lambda _: slots.release())
-        except RuntimeError:
+        except (RuntimeError, OSError, sqlite3.Error):
             slots.release()
             raise HTTPException(503, "작업 서버가 종료 중입니다.")
 
@@ -367,6 +368,7 @@ def register(app, queue, slots):
     def estimate(req: Batch):
         p = req.model_dump(exclude={"request_id"})
         catalogue(p["version"], p["category"], p["profile"])
+        p["cpu"] = queue.preferences.threads()
         rs = runs.members(p)
         n = len(rs) if p["strategy"] == "full" else min(len(rs), p["budget"])
         with runs.database() as db:
@@ -400,35 +402,40 @@ def register(app, queue, slots):
                 previous = json.loads(existing[0])
                 previous.pop("recommendation", None)
                 previous.pop("engine", None)
+                previous.pop("cpu", None)
                 if previous != p:
                     raise HTTPException(409, "요청 번호가 다른 작업에 사용되었습니다.")
                 return {"id": job}
-            catalogue(p["version"], p["category"], p["profile"])
-            eligible = runs.members(p)
-            conflicts = runs.quarantine()
-            if any(o["sku"] in conflicts for r in eligible for o in r["offers"]):
-                raise HTTPException(422, "공급 구조 충돌이 있는 이전 패널입니다. 새 릴리스를 선택하세요.")
-            if not eligible:
-                raise HTTPException(422, "필터를 통과한 구매 가능 화합물이 없습니다.")
-            if (
-                len(eligible) > 500
-                and p["strategy"] == "hierarchy"
-                and not runs.validated(p)
-            ):
-                raise HTTPException(
-                    422, "이 조건의 중규모 계층 탐색은 3개 표적 검증이 필요합니다."
-                )
-            p["engine"] = runs.engine_signature()
-            if req.smart:
-                choice = recommended(req.accession)
-                if choice["pocket"] != req.pocket:
-                    raise HTTPException(409, "추천 포켓이 변경되었습니다. 다시 선정해 주세요.")
-                p["recommendation"] = choice
-            if p["pocket"] is not None:
-                runs.fixed_site(p)
-            elif not candidates(p["accession"]):
-                raise HTTPException(422, "이 표적의 구조·포켓 후보가 없습니다.")
+        p["cpu"] = queue.preferences.threads()
+        catalogue(p["version"], p["category"], p["profile"])
+        eligible = runs.members(p)
+        conflicts = runs.quarantine()
+        if any(o["sku"] in conflicts for r in eligible for o in r["offers"]):
+            raise HTTPException(422, "공급 구조 충돌이 있는 이전 패널입니다. 새 릴리스를 선택하세요.")
+        if not eligible:
+            raise HTTPException(422, "필터를 통과한 구매 가능 화합물이 없습니다.")
+        if (
+            len(eligible) > 500
+            and p["strategy"] == "hierarchy"
+            and not runs.validated(p)
+        ):
+            raise HTTPException(
+                422, "이 조건의 중규모 계층 탐색은 3개 표적 검증이 필요합니다."
+            )
+        p["engine"] = runs.engine_signature(p["cpu"])
+        if req.smart:
+            choice = recommended(req.accession)
+            if choice["pocket"] != req.pocket:
+                raise HTTPException(409, "추천 포켓이 변경되었습니다. 다시 선정해 주세요.")
+            p["recommendation"] = choice
+        if p["pocket"] is not None:
+            runs.fixed_site(p)
+        elif not candidates(p["accession"]):
+            raise HTTPException(422, "이 표적의 구조·포켓 후보가 없습니다.")
+        with lock:
             with runs.database() as db:
+                if db.execute("SELECT 1 FROM runs WHERE id=?", (job,)).fetchone():
+                    return create(req)
                 now = time.time()
                 db.execute(
                     "INSERT INTO runs(id,request,status,step,created,updated) VALUES(?,?,?,?,?,?)",
@@ -526,6 +533,8 @@ def register(app, queue, slots):
                 return {"id": job.hex}
             if prev["status"] not in ("paused", "failed", "cancelled"):
                 raise HTTPException(409, "재개할 작업이 없습니다.")
+            if json.loads(prev["request"]).get("cpu", 2) > queue.preferences.threads():
+                raise HTTPException(409, "기존 계산의 CPU 수가 설정 한도보다 큽니다. 한도를 높이거나 새로 실행하세요.")
             with runs.database() as db:
                 db.execute(
                     "UPDATE runs SET status='queued',stop=0,step='재개 대기' WHERE id=?",
@@ -619,3 +628,4 @@ def register(app, queue, slots):
         return {"protein": protein, "selection": selection, "pose": pose, "pose_sdf": sdf}
 
     app.include_router(router)
+    return dispatch, create, recommended

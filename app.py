@@ -1,15 +1,18 @@
 import hashlib
 import json
 import re
-import subprocess
-import sys
+import sqlite3
+import time
+from statistics import median
 import uuid
 from evaluation_queue import EvaluationQueue
+from execution_settings import Preferences
+from execution_service import ExecutionService, read_job
 from contextlib import asynccontextmanager, closing
 from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import BoundedSemaphore, RLock
+from threading import BoundedSemaphore
 from typing import Literal
 
 import requests
@@ -29,13 +32,14 @@ from docking import JOBS, parse_sdf, parse_smiles, state, vina_percent
 from interactions import contact_report
 from pocket_review import review
 from pose_rmsd import first_pose_sdf, pose_dispersion
-from runtime_paths import VERSION
+from runtime_paths import VERSION, DATA, acquire
 from structures import matches, model, site_geometry
 
-QUEUE_CAPACITY = 6
+QUEUE_CAPACITY = 100
 queue = EvaluationQueue()
 slots = BoundedSemaphore(QUEUE_CAPACITY)
-jobs_lock = RLock()
+jobs_lock = queue.lock
+service = ExecutionService(queue)
 pending = {}
 
 
@@ -43,18 +47,15 @@ pending = {}
 async def lifespan(app):
     if not DB.is_file():
         raise RuntimeError("먼저 ./setup.sh 로 HOTPocket 데이터를 설치하세요.")
-    library_runs.initialize()
-    JOBS.mkdir(parents=True, exist_ok=True)
-    for file in JOBS.glob("*/state.json"):
-        if json.loads(file.read_text())["status"] in ("queued", "running"):
-            state(
-                file.parent,
-                "failed",
-                "실행 중단",
-                error="서버 재시작으로 중단되었습니다. 다시 실행하세요.",
-            )
-    yield
-    queue.shutdown(wait=True)
+    with (DATA / "evaluations.lock").open("a") as guard:
+        acquire(guard, wait=False)
+        library_runs.initialize()
+        JOBS.mkdir(parents=True, exist_ok=True)
+        service.start(dispatch_job, dispatch_panel)
+        try:
+            yield
+        finally:
+            service.stop()
 
 
 app = FastAPI(title="PocketDock", version=VERSION, lifespan=lifespan)
@@ -78,37 +79,106 @@ def invalid(request, error):
     return JSONResponse({"detail": str(error)}, status_code=422)
 
 
+@app.get("/api/settings")
+def settings():
+    return service.settings()
+
+
+@app.put("/api/settings")
+def configure(preferences: Preferences):
+    queue.configure(preferences)
+    return service.settings()
+
+
+class QueueOrder(BaseModel):
+    revision: str
+    tickets: list[uuid.UUID] = Field(max_length=QUEUE_CAPACITY)
+
+
+class Cancellations(BaseModel):
+    tickets: list[uuid.UUID] = Field(min_length=1, max_length=QUEUE_CAPACITY)
+
+
+@app.put("/api/queue/order")
+def reorder(order: QueueOrder):
+    if not queue.reorder([t.hex for t in order.tickets], order.revision):
+        raise HTTPException(409, "대기열이 바뀌었습니다. 순서를 다시 확인하세요.")
+    return {"ok": True}
+
+
+@app.post("/api/queue/cancel")
+def cancel_many(batch: Cancellations):
+    # Check each ticket at the actual transition. Never cancel a newly started job.
+    return {"cancelled": [t.hex for t in batch.tickets if service.cancel(t.hex)]}
+
+
+@app.post("/api/queue/control")
+def control(action: Literal["pause", "resume"]):
+    if action == "pause":
+        queue.pause()
+    else:
+        queue.resume()
+    return {"paused": queue.paused}
+
+
 @app.get("/api/queue")
 def evaluations():
+    with queue.lock:
+        snapshot = queue.snapshot()
+        revision, paused, prefs = queue.revision, queue.paused, queue.preferences
+        active = queue.active
+        started = queue.started(active)
     items = []
-    for kind, job, running, ticket in queue.snapshot():
-        if kind == "library":
-            with library_runs.database() as db:
-                db.execute("BEGIN")
+    now = time.time()
+    history = {}
+    threads = prefs.threads()
+    with library_runs.database() as db, closing(connect()) as catalog:
+        db.execute("BEGIN")
+        for kind, job, running, ticket in snapshot:
+            seconds = None
+            if kind == "library":
                 record = db.execute("SELECT * FROM runs WHERE id=?", (job,)).fetchone()
                 req = json.loads(record["request"])
-                progress = library_runs.panel_progress(db, record, req)
-            detail = library_api.CATEGORIES[req["category"]]
-            detail += " · " + {"full": "전수", "diverse": "다양성", "hierarchy": "계층"}[req["strategy"]]
-            stopping = bool(record["stop"])
-        else:
-            folder = JOBS / job
-            req = json.loads((folder / "request.json").read_text())
-            record = json.loads((folder / "state.json").read_text())
-            detail = projects.ligand_label(req)
-            progress = {}
-            stopping = (folder / "cancel").exists()
-        if record["status"] not in ("running", "queued"):
-            continue
-        acc = req["accession"]
-        items.append(dict(kind=kind, id=job, ticket=ticket, acc=acc, detail=detail, running=running or record["status"] == "running",
-                          stopping=stopping, step=record["step"], **progress))
-    if items:
-        with closing(connect()) as db:
-            for item in items:
-                row = db.execute("SELECT genes FROM proteins WHERE acc=?", (item["acc"],)).fetchone()
-                item["gene"] = (row[0] if row else None) or item["acc"]
-    return {"items": items, "capacity": QUEUE_CAPACITY}
+                cpu = req.get("cpu", 2) if running or record["context"] or "cpu" not in req else threads
+                if running:
+                    progress = library_runs.panel_progress(db, record, req)
+                    eta = progress.get("eta") or {}
+                    if eta.get("finish_at"):
+                        seconds = max(0, eta["finish_at"] - now)
+                else:
+                    total = len(library_runs.members(req))
+                    n = total if req["strategy"] == "full" else min(total, req["budget"])
+                    done = db.execute("SELECT count(*) FROM outcomes WHERE job=?", (job,)).fetchone()[0]
+                    progress = dict(target=n, processed=done)
+                    key = (req["accession"], req.get("pocket"), req["padding"], req["exhaustiveness"], cpu)
+                    if key not in history:
+                        history[key] = library_runs.comparable_times(db, dict(req, cpu=cpu))
+                    if len(history[key]) >= 3:
+                        seconds = median(history[key]) * (n - done)
+                detail = library_api.CATEGORIES[req["category"]]
+                detail += " · " + {"full": "전수", "diverse": "다양성", "hierarchy": "계층"}[req["strategy"]]
+                stopping = bool(record["stop"])
+            else:
+                req = read_job(job)
+                cpu = req.get("cpu", 2) if running else threads
+                record = read_job(job, "state")
+                detail = projects.ligand_label(req)
+                progress = {}
+                stopping = (JOBS / job / "cancel").exists()
+                seconds = service.estimate_job(dict(req, cpu=cpu), started if running else 0)
+            if record["status"] not in ("running", "queued"):
+                continue
+            acc = req["accession"]
+            row = catalog.execute("SELECT genes FROM proteins WHERE acc=?", (acc,)).fetchone()
+            items.append(dict(kind=kind, id=job, ticket=ticket, acc=acc, detail=detail,
+                              gene=(row[0] if row else None) or acc, cpu=cpu, running=running,
+                              seconds=seconds, stopping=stopping, step=record["step"], **progress))
+    finish = None
+    if items and not paused and all(x["seconds"] is not None for x in items):
+        finish = now + sum(x["seconds"] for x in items)
+    return dict(items=items, capacity=QUEUE_CAPACITY, revision=revision, paused=paused,
+                night_wait=not prefs.allowed(), finish_at=finish, usage=service.usage.sample(),
+                **service.settings())
 
 
 @app.get("/api/health")
@@ -233,24 +303,23 @@ class Run(BaseModel):
 
 
 def worker(folder, mode):
+    service.workbench(folder, mode)
+
+
+def dispatch_job(folder, mode, restore=False):
+    if restore and not slots.acquire(blocking=False):
+        raise RuntimeError("Too many saved jobs")
     try:
-        with (folder / "worker.log").open("w") as log:
-            p = subprocess.run(
-                [sys.executable, str(ROOT / "docking.py"), folder.name],
-                cwd=ROOT,
-                stdout=log,
-                stderr=log,
-                timeout=1550 if mode == "manual" else None,
-            )
-        if (
-            p.returncode
-            and json.loads((folder / "state.json").read_text())["status"] != "failed"
-        ):
-            state(
-                folder, "failed", "실행 실패", error="도킹 프로세스가 중단되었습니다."
-            )
-    except Exception as err:
-        state(folder, "failed", "실행 실패", error=str(err))
+        args = ("workbench", folder.name, worker, folder, mode)
+        task = queue.submit(*args, restore=True) if restore else queue.submit(*args)
+    except (RuntimeError, OSError, sqlite3.Error):
+        slots.release()
+        if restore:
+            raise
+        state(folder, "failed", "작업을 시작하지 못했습니다. 다시 실행하세요.")
+    else:
+        pending[folder.name] = task
+        task.add_done_callback(lambda _: release_job(folder))
 
 
 def release_job(folder):
@@ -262,7 +331,9 @@ def release_job(folder):
 def existing_request(folder, payload):
     if not folder.exists():
         return False
-    if json.loads((folder / "request.json").read_text()) != payload:
+    previous = json.loads((folder / "request.json").read_text())
+    previous.pop("cpu", None)
+    if previous != payload:
         raise HTTPException(409, "같은 요청 번호로 다른 작업이 접수되었습니다.")
     return True
 
@@ -311,7 +382,7 @@ def submit(req: Run):
             with TemporaryDirectory(dir=JOBS) as tmp:
                 staged = Path(tmp) / "job"
                 staged.mkdir()
-                (staged / "request.json").write_text(json.dumps(payload))
+                (staged / "request.json").write_text(json.dumps(dict(payload, cpu=service.queue.preferences.threads())))
                 state(staged, "queued", "실행 대기")
                 staged.rename(folder)
         except OSError as error:
@@ -319,14 +390,7 @@ def submit(req: Run):
             raise HTTPException(
                 507, "서버에 작업을 저장할 수 없습니다. 저장 공간과 권한을 확인하세요."
             ) from error
-        try:
-            task = queue.submit("workbench", folder.name, worker, folder, req.mode)
-        except RuntimeError:
-            slots.release()
-            state(folder, "failed", "작업을 시작하지 못했습니다. 다시 실행하세요.")
-        else:
-            pending[folder.name] = task
-            task.add_done_callback(lambda _: release_job(folder))
+        dispatch_job(folder, req.mode)
     return {"id": folder.name}
 
 
@@ -523,6 +587,6 @@ def project_page():
 
 
 app.include_router(projects.router)
-library_api.register(app, queue, slots)
+dispatch_panel, create_panel, recommend = library_api.register(app, queue, slots, service.panel)
 
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")

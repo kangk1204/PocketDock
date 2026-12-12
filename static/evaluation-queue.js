@@ -4,7 +4,79 @@ const evaluationQueue = (() => {
   const trays = [...document.querySelectorAll(".eval-queue")];
   let current = null, timer, revision = 0;
   const element = (tag, cls, text = "") => Object.assign(document.createElement(tag), {className:cls, textContent:text});
-  const pending = new Set();
+  const pending = new Set(), selected = new Set();
+  let latest, drag, changing = false;
+  const button = (cls, label, click) => {
+    const node = element("button", cls, label);
+    node.type = "button";
+    node.onclick = click;
+    return node;
+  };
+  function duration(seconds) {
+    const minutes = Math.max(1, Math.ceil(seconds / 60));
+    return "약 " + (minutes >= 60 ? Math.floor(minutes / 60) + "시간 " : "") +
+      (minutes % 60 ? (minutes % 60) + "분" : "");
+  }
+  async function change(path, body, method = "POST") {
+    const res = await fetch("/api/queue/" + path, {
+      method, headers:{"Content-Type":"application/json"},body:JSON.stringify(body)
+    });
+    if (!res.ok) throw Error(res.status === 409 ? "다른 창에서 변경됐습니다. 최신 순서를 확인하세요." : "서버에서 변경을 확인하지 못했습니다.");
+    return res.json();
+  }
+  async function command(path, body, method) {
+    if (changing) return;
+    changing = true;
+    try { await change(path, body, method); }
+    catch (e) { notice(e.message); }
+    finally { changing = false; refresh(); }
+  }
+  function move(ticket, destination, rev) {
+    if (rev !== latest.revision) return notice("대기열이 변경됐습니다. 순서를 다시 확인하세요.");
+    const tickets = latest.items.filter(i=>!i.running).map(i=>i.ticket);
+    const from = tickets.indexOf(ticket);
+    if (from < 0 || destination < 0 || destination >= tickets.length || from === destination) return;
+    tickets.splice(from, 1);
+    tickets.splice(destination, 0, ticket);
+    command("order", {revision:rev, tickets}, "PUT");
+  }
+  function controls(item, row) {
+    const key = item.ticket;
+    const group = element("div","eval-move");
+    const input = element("input","");
+    input.type = "checkbox";
+    input.setAttribute("aria-label", item.acc + " #" + item.id.slice(0,6) + " 선택");
+    input.onchange = () => {
+      if (input.checked) selected.add(key);
+      else selected.delete(key);
+      for (const tray of trays) render(tray,latest);
+    };
+    group.append(input);
+    for (const [delta, symbol] of [[-1,"↑"],[1,"↓"]]) {
+      const b = button("", symbol, () => move(key, Number(row.dataset.index) + delta, latest.revision));
+      b.setAttribute("aria-label", delta === -1 ? "한 칸 위로" : "한 칸 아래로");
+      group.append(b);
+    }
+    row.draggable = true;
+    row.ondragstart = e => {
+      drag = {key, rev:latest.revision};
+      e.dataTransfer.setData("text/plain", key);
+      e.dataTransfer.effectAllowed = "move";
+    };
+    row.ondragend = () => { drag = null; document.querySelectorAll(".drop-zone").forEach(x=>x.classList.remove("drop-zone")); };
+    row.ondragover = e => {
+      if (!drag) return;
+      e.preventDefault();
+      row.classList.add("drop-zone");
+    };
+    row.ondragleave = () => row.classList.remove("drop-zone");
+    row.ondrop = e => {
+      e.preventDefault();
+      if (drag) move(drag.key, Number(row.dataset.index), drag.rev);
+      row.classList.remove("drop-zone");
+    };
+    row.append(group);
+  }
   let clearNotice;
   function notice(message) {
     clearTimeout(clearNotice);
@@ -19,6 +91,7 @@ const evaluationQueue = (() => {
     }
     clearNotice = setTimeout(() => {
       for (const tray of trays) tray.querySelector(".eval-notice")?.remove();
+      refresh();
     }, 5500);
   }
   function syncButtons() {
@@ -40,39 +113,51 @@ const evaluationQueue = (() => {
     if (!window.confirm(question + "\n이미 계산을 시작한 작업은 계속 진행됩니다.")) return;
     targets.forEach(x => pending.add(x.ticket));
     syncButtons();
-    const results = await Promise.allSettled(targets.map(async x => {
-      const path = x.kind === "library" ? "/api/library/runs/" + x.id + "/pause" : "/api/jobs/" + x.id + "/cancel";
-      const response = await fetch(path + "?ticket=" + encodeURIComponent(x.ticket),
-        {method:"POST",signal:AbortSignal.timeout(10000)});
-      if (response.status === 409) return "changed";
-      if (!response.ok) throw Error();
-      return "cancelled";
-    }));
+    try {
+      const {cancelled} = await change("cancel", {tickets:targets.map(x=>x.ticket)});
+      for (const target of targets) {
+        target.cancelled = cancelled.includes(target.ticket);
+        if (target.cancelled) selected.delete(target.ticket);
+      }
+      const skipped = targets.length - cancelled.length;
+      notice("대기 " + cancelled.length + "건을 취소했습니다." +
+        (skipped ? " " + skipped + "건은 상태가 바뀌어 건너뛰었습니다." : ""));
+    } catch (e) { notice(e.message); }
     targets.forEach(x => pending.delete(x.ticket));
-    const done = results.filter(r => r.value === "cancelled").length;
-    for (const [i, target] of targets.entries()) {
-      target.cancelled = results[i].value === "cancelled";
-    }
-    const changed = results.filter(r => r.value === "changed").length;
-    const failed = targets.length - done - changed;
-    const messages = [];
-    if (done) messages.push("대기 " + done + "건을 취소했습니다.");
-    if (changed) messages.push(changed + "건은 상태가 바뀌어 건너뛰었습니다.");
-    if (failed) messages.push(failed + "건의 취소 여부를 확인하지 못했습니다. 목록을 다시 확인하세요.");
-    notice(messages.join(" "));
     syncButtons();
     refresh();
     document.dispatchEvent(new CustomEvent("queuechange", {detail:targets}));
   }
-  function render(tray, items, capacity) {
-    tray.hidden = !items.length;
+  function render(tray, data) {
+    const {items, capacity, paused, usage, finish_at, preferences} = data;
+    tray.hidden = !items.length && !paused && !tray.querySelector(".eval-notice");
     if (tray.hidden) return;
     const active = items.find(x => x.running);
     const waiting = items.length - Number(!!active);
     const position = items.findIndex(x => x.id === current);
     const summary = tray.querySelector("summary");
-    const info = position > 0 ? "내 앞에 " + position + "건" : active ? "계산 중 1건" : "시작 준비 중";
-    summary.textContent = "실행 대기열   ·   " + info + "   ·   대기 " + waiting + "건";
+    const info = paused ? (active ? "중단 준비 중" : "일시 중단") : active ? "계산 중 1건" : "시작 준비 중";
+    summary.textContent = "실행 관리  ·  " + info + "  ·  대기 " + waiting + "건" +
+      (position > 0 ? "  ·  내 앞에 " + position + "건" : "");
+    let tools = tray.querySelector(".eval-tools");
+    if (!tools) {
+      tools = element("div","eval-tools");
+      tools.append(element("span","eval-stats"),
+        button("eval-toggle","",()=>command("control?action=" + (latest.paused ? "resume" : "pause"),{})),
+        button("eval-selected","",()=>cancel(latest.items.filter(x=>selected.has(x.ticket)))),
+        button("eval-clear","",()=>cancel(latest.items.filter(x=>!x.running))));
+      summary.after(tools);
+    }
+    tools.querySelector(".eval-toggle").textContent = paused ? "전체 재개" : "전체 일시 중단";
+    const select = tools.querySelector(".eval-selected"), clear = tools.querySelector(".eval-clear");
+    select.hidden = selected.size === 0;
+    select.textContent = "선택 취소 (" + selected.size + "건)";
+    clear.hidden = waiting < 2;
+    clear.textContent = "대기 전체 취소 (" + waiting + "건)";
+    tools.querySelector(".eval-stats").textContent = (paused ? paused : finish_at ?
+      "전체 완료 예상 " + new Date(finish_at*1000).toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}) :
+      "전체 예상 시간 확인 중") + "  ·  CPU " + (usage.cpu ?? "–") + "% (설정 " + preferences.cpu_percent +
+      "%)  ·  메모리 " + usage.memory_mb + " MB";
     const list = tray.querySelector("ol");
     const existing = new Map([...list.children].map(row => [row.dataset.job, row]));
     let rank = 0;
@@ -83,6 +168,7 @@ const evaluationQueue = (() => {
         row = element("li", "eval-item");
         row.dataset.job = key;
         const link = element("a", "eval-link");
+        link.draggable = false;
         link.href = (item.kind === "library" ? "/library?run=" : "/?run=") + item.id;
         link.append(element("span","eval-rank"), element("span","eval-title"), element("span","eval-info"), element("span","eval-meta"));
         row.append(link);
@@ -90,10 +176,21 @@ const evaluationQueue = (() => {
       existing.delete(key);
       const link = row.firstChild;
       const [badge, title, info, meta] = link.children;
-      const selected = item.id === current;
+      const isCurrent = item.id === current;
       row.classList.toggle("is-running",item.running);
-      row.classList.toggle("is-selected",selected);
-      if (!item.running) ++rank;
+      row.classList.toggle("is-selected",isCurrent);
+      if (!item.running) {
+        if (!row.querySelector(".eval-move")) controls(item, row);
+        row.dataset.index = rank++;
+        const [box, up, down] = row.querySelector(".eval-move").children;
+        box.checked = selected.has(key);
+        up.disabled = rank === 1;
+        down.disabled = rank === waiting;
+      } else {
+        row.querySelector(".eval-move")?.remove();
+        row.draggable = false;
+        row.ondragstart = row.ondragover = row.ondrop = null;
+      }
       badge.textContent = item.stopping ? "중단 요청" : item.running ? "계산 중" : "대기 " + rank;
       title.textContent = item.gene.split(" ")[0] + " · " + (item.kind === "library" ? "패널" : "워크벤치");
       info.textContent = "#" + item.id.slice(0,6) + " · " + item.detail;
@@ -118,26 +215,16 @@ const evaluationQueue = (() => {
       }
       const parts = [];
       if (item.target) parts.push(item.running ? Math.floor(100 * item.processed / item.target) + "% · " + item.processed + "/" + item.target + "종" : item.target + "종");
-      if (item.eta?.finish_at) parts.push("약 " + Math.max(1, Math.ceil((item.eta.finish_at - Date.now()/1000)/60)) + "분 남음");
-      if (item.running && !item.target) parts.push(item.step);
-      meta.textContent = [...parts, selected ? "보고 있는 작업" : "보기 ›"].join(" · ");
+      parts.push(item.seconds == null ? "예상 시간 확인 중" : duration(item.seconds) + (item.running ? " 남음" : ""));
+      if (item.running) parts.push(item.step);
+      meta.textContent = [...parts, isCurrent ? "보고 있는 작업" : "보기 ›"].join(" · ");
       if (list.children[i] !== row) list.insertBefore(row,list.children[i] || null);
     }
     for (const row of existing.values()) row.remove();
-    let clear = tray.querySelector(".eval-clear");
-    if (!clear) {
-      clear = element("button","eval-clear","대기 전체 취소");
-      clear.type = "button";
-      list.after(clear);
-    }
-    const waitingItems = items.filter(x => !x.running && !x.stopping);
-    clear.hidden = waitingItems.length < 2;
-    clear.textContent = "대기 전체 취소 (" + waitingItems.length + "건)";
-    clear.onclick = () => cancel(waitingItems);
     syncButtons();
     tray.querySelector("p").textContent = items.length + " / " + capacity + "건 · " +
       (items.length >= capacity ? "대기열이 가득 찼습니다. 한 건이 끝나면 추가할 수 있어요." :
-       "접수 순서대로 한 건씩 실행합니다. 계산이 끝날 때까지 서버 창을 열어 두세요.");
+       "목록 순서대로 한 건씩 실행합니다. 순서를 바꾸려면 행을 끌거나 화살표를 누르세요.");
   }
   async function refresh() {
     clearTimeout(timer);
@@ -147,9 +234,12 @@ const evaluationQueue = (() => {
       if (!document.hidden) {
         const res = await fetch("/api/queue", {cache:"no-store",signal:AbortSignal.timeout(5000)});
         if (!res.ok) throw Error();
-        const {items, capacity} = await res.json();
+        const data = await res.json();
         if (stamp !== revision) return;
-        for (const tray of trays) render(tray, items, capacity);
+        latest = data;
+        const {items} = data;
+        for (const key of selected) if (!items.some(x=>x.ticket===key && !x.running)) selected.delete(key);
+        for (const tray of trays) render(tray, data);
         if (items.length) delay = 2500;
       }
     } catch {
@@ -159,6 +249,7 @@ const evaluationQueue = (() => {
       if (stamp === revision) timer = setTimeout(refresh,delay);
     }
   }
+  document.addEventListener("settingschange",refresh);
   document.addEventListener("visibilitychange",refresh);
   refresh();
   return {refresh, cancel, watch(id) {

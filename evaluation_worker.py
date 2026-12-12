@@ -1,0 +1,99 @@
+"""Run each evaluation in a process tree owned by the local server."""
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+
+from runtime_paths import ROOT
+
+
+def supervise():
+    # Install containment before importing the engine or starting any children.
+    if os.name == "nt":
+        import win32api
+        import win32job
+
+        handle = win32job.CreateJobObject(None, "")
+        info = win32job.QueryInformationJobObject(handle, win32job.JobObjectExtendedLimitInformation)
+        info["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        win32job.SetInformationJobObject(handle, win32job.JobObjectExtendedLimitInformation, info)
+        win32job.AssignProcessToJobObject(handle, win32api.GetCurrentProcess())
+    else:
+        handle = None
+
+    def watch_parent():
+        # The pipe is held open by the server, including when its browser is closed.
+        os.read(0, 1)
+        if os.name == "nt":
+            os._exit(1)
+        os.killpg(os.getpgrp(), signal.SIGKILL)
+
+    threading.Thread(target=watch_parent, daemon=True).start()
+    return handle
+
+
+class ProcessTree:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.child = None
+        self.stopped = False
+
+    def run(self, kind, job, log, timeout=None):
+        with self.lock:
+            if self.stopped:
+                return
+            with log.open("w") as stream:
+                child = subprocess.Popen(
+                    [sys.executable, str(ROOT / "evaluation_worker.py"), kind, job],
+                    cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT, stdin=subprocess.PIPE,
+                    start_new_session=os.name != "nt",
+                    env=dict(os.environ, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1",
+                             MKL_NUM_THREADS="1", VECLIB_MAXIMUM_THREADS="1"),
+                )
+            self.child = child
+        try:
+            code = child.wait(timeout=timeout)
+            if code and not self.stopped:
+                raise RuntimeError("계산 프로세스가 중단되었습니다. 실행 로그를 확인하세요.")
+        finally:
+            with self.lock:
+                self._terminate(child)
+                self.child = None
+
+    def _terminate(self, child):
+        child.stdin.close()
+        if child.poll() is None:
+            try:
+                if os.name == "nt":
+                    child.kill()
+                else:
+                    os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            child.wait()
+
+    def stop(self):
+        with self.lock:
+            self.stopped = True
+            if self.child:
+                self._terminate(self.child)
+
+
+if __name__ == "__main__":
+    kind, job = sys.argv[1:]
+    if os.name != "nt" and os.getpgrp() != os.getpid():
+        raise SystemExit("Start via PocketDock")
+    containment = supervise()
+    if kind == "library":
+        import library_runs
+        library_runs.run(job)
+    else:
+        import docking
+        folder = docking.JOBS / job
+        try:
+            docking.run(folder)
+        except Exception as exc:
+            docking.state(folder, "failed", "도킹 실패", error=str(exc)[:1300])
+            raise

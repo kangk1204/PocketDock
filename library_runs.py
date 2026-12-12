@@ -43,7 +43,7 @@ ENGINE = "vina-1.2.7-meeko-0.8-rdkit-2024.09.6-v2"
 
 
 @lru_cache(maxsize=1)
-def engine_signature():
+def base_signature():
     with VINA.open("rb") as executable:
         binary_sha = hashlib.file_digest(executable, "sha256").hexdigest()
     return {
@@ -51,6 +51,12 @@ def engine_signature():
         "vina_sha256": binary_sha,
         "dependencies": {p: package_version(p) for p in ["rdkit", "meeko", "gemmi"]},
     }
+
+
+def engine_signature(cpu=None):
+    # Preserve the exact pre-RC18 signature for previously checkpointed runs.
+    base = base_signature()
+    return base if cpu is None else {**base, "cpu": cpu}
 
 
 @contextmanager
@@ -168,7 +174,7 @@ def prepare_fixed_run(job, req, folder):
     context = hashlib.sha256(
         json.dumps(
             [
-                engine_signature(),
+                engine_signature(req.get("cpu")),
                 req["accession"],
                 row["id"],
                 hashlib.sha256(pdb.encode()).hexdigest(),
@@ -191,7 +197,7 @@ def prepare_fixed_run(job, req, folder):
             "protein_sha256": hashlib.sha256(pdb.encode()).hexdigest(),
             "pocket": {k: row[k] for k in ("id", "sid", "method", "label", "kind")},
             "present": sorted(present),
-            "engine": engine_signature(),
+            "engine": engine_signature(req.get("cpu")),
             "seed": 42,
         }
         tmp = folder / "site.tmp"
@@ -288,7 +294,7 @@ def _run(job):
             ).rowcount:
                 return
         req = json.loads(getjob(job)["request"])
-        if req.get("engine") and req["engine"] != engine_signature():
+        if req.get("engine") and req["engine"] != engine_signature(req.get("cpu")):
             raise ValueError("접수 시점과 계산 환경이 달라졌습니다. 새 실행을 시작하세요.")
         items = members(req)
         budget = min(len(items), req["budget"])
@@ -303,7 +309,7 @@ def _run(job):
                 json.dumps(
                     [
                         "auto",
-                        engine_signature(),
+                        engine_signature(req.get("cpu")),
                         req["accession"],
                         candidate_rows,
                         req["padding"],
@@ -330,9 +336,6 @@ def _run(job):
                 for name in ("receptor.pdbqt", "structure.pdb"):
                     shutil.copyfile(folder / name, work / name)
             while True:
-                if getjob(job)["stop"]:
-                    transition(job, "paused", "일시 중단 · 완료된 화합물 보관")
-                    return
                 try:
                     if adaptive:
                         r, stage = policy.send(val)
@@ -349,6 +352,9 @@ def _run(job):
                 if cid in prior:
                     val = prior[cid]
                     continue
+                if getjob(job)["stop"]:
+                    transition(job, "paused", "일시 중단 · 완료된 화합물 보관")
+                    return
                 transition(job, "running", stage + " · " + r["name"])
                 ts = time.monotonic()
                 saved = None
@@ -480,6 +486,7 @@ def validated(req):
                 and v.get("policy") == POLICY
                 and v["passed"]
                 and (p.get("pocket") is None) == (req.get("pocket") is None)
+                and p.get("cpu", 2) == req.get("cpu", 2)
                 and p["strategy"] == "full"
                 and p["size"] == 500
                 and p.get("group") is None
@@ -520,6 +527,7 @@ def comparable_times(db, req, exclude_job=""):
              AND json_extract(r.request,'$.pocket') IS ?
              AND json_extract(r.request,'$.exhaustiveness')=?
              AND coalesce(json_extract(r.request,'$.padding'),4)=?
+             AND coalesce(json_extract(r.request,'$.cpu'),2)=?
            ORDER BY r.created DESC, o.rowid DESC LIMIT 200""",
         (
             exclude_job,
@@ -527,6 +535,7 @@ def comparable_times(db, req, exclude_job=""):
             req.get("pocket"),
             req["exhaustiveness"],
             req.get("padding", 4),
+            req.get("cpu", 2),
         ),
     )
     return [r["seconds"] for r in rows if math.isfinite(r["seconds"])]
