@@ -1,11 +1,9 @@
 """Build the local procurement evidence snapshot from individual vendor listings."""
 
 import argparse
-import fcntl
 import hashlib
 import json
 import re
-import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from functools import lru_cache
@@ -17,6 +15,7 @@ import requests
 from rdkit import Chem, RDLogger
 
 from catalog import DATA
+from runtime_paths import acquire
 
 SOURCE = DATA / "library_sources"
 CLINTOX = "https://deepchemdata.s3-us-west-1.amazonaws.com/datasets/clintox.csv.gz"
@@ -84,20 +83,9 @@ def download(url, name):
     file = SOURCE / name
     if file.exists():
         return file
-    temp = file.with_suffix(".part")
-    for attempt in range(3):
-        try:
-            with requests.get(url, stream=True, timeout=(12, 90)) as response:
-                response.raise_for_status()
-                with temp.open("wb") as out:
-                    for block in response.iter_content(1 << 20):
-                        out.write(block)
-            temp.replace(file)
-            return file
-        except requests.RequestException:
-            if attempt == 2:
-                raise
-            time.sleep(2**attempt)
+    from downloads import receive
+    receive(url, file)
+    return file
 
 
 _sessions = local()
@@ -306,5 +294,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
     SOURCE.mkdir(parents=True, exist_ok=True)
     with (SOURCE / ".collect.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        acquire(lock)
         collect(refresh=args.refresh)

@@ -1,7 +1,6 @@
 """Versioned purchasable compound panels, chemical filters and two-level similarity index."""
 
 import csv
-import fcntl
 import gzip
 import hashlib
 import json
@@ -35,6 +34,7 @@ import library_sources
 from catalog import DATA
 from library_references import CHEMBL, COCONUT, annotate
 from library_sources import CLINTOX, download
+from runtime_paths import acquire
 
 DIR = DATA / "libraries"
 SRC = DATA / "library_sources"
@@ -553,7 +553,7 @@ def structure_svg(smiles):
 if __name__ == "__main__":
     DIR.mkdir(parents=True, exist_ok=True)
     with (DIR / ".build.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        acquire(lock)
         with (SRC / ".collect.lock").open("a") as source_lock:
-            fcntl.flock(source_lock, fcntl.LOCK_SH)
+            acquire(source_lock, shared=True)
             build()

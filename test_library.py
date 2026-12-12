@@ -1,4 +1,3 @@
-import fcntl
 import json
 import unittest
 from io import StringIO
@@ -10,6 +9,7 @@ import library_runs
 from library_catalog import curated_order, profile_reasons, verified_offer
 from library_search import POLICY, hierarchy_plan, replay
 from library_stereo import audit
+from runtime_paths import acquire
 
 
 class LibraryTests(unittest.TestCase):
@@ -419,7 +419,7 @@ class LibraryTests(unittest.TestCase):
                     [("active",), ("stale",)],
                 )
             with (Path(folder) / "active.lock").open("a") as lease:
-                fcntl.flock(lease, fcntl.LOCK_EX)
+                acquire(lease)
                 library_runs.initialize()
                 self.assertEqual(library_runs.getjob("active")["status"], "running")
                 self.assertEqual(library_runs.getjob("stale")["status"], "paused")

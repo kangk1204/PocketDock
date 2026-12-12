@@ -7,8 +7,6 @@ import xml.etree.ElementTree as ET
 import zipfile
 from collections import defaultdict
 
-import requests
-
 from library_sources import SOURCE, download
 
 COCONUT = (
@@ -39,14 +37,8 @@ def annotate(rows):
                 r["tags"].append("chembl")
     path = SOURCE / "eu-glossary-2025.html"
     if not path.exists():
-        response = requests.get(
-            GLOSSARY,
-            headers={"Accept": "application/xhtml+xml", "Accept-Language": "en"},
-            timeout=60,
-        )
-        response.raise_for_status()
-        ET.fromstring(response.content)
-        path.write_bytes(response.content)
+        from downloads import receive
+        receive(GLOSSARY, path, headers={"Accept": "application/xhtml+xml", "Accept-Language": "en"})
     by_name = defaultdict(list)
     for r in rows:
         by_name[r["name"].strip().casefold()].append(r)

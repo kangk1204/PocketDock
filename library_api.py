@@ -1,4 +1,3 @@
-import fcntl
 import json
 import time
 import uuid
@@ -28,6 +27,7 @@ from library_sources import SOURCE, confirm
 from library_stereo import annotation
 from pose_rmsd import first_pose_sdf
 from quality import Excluded, catalog_check, inspect_site
+from runtime_paths import acquire
 from screening import QUALITY_BATCH, QUICK_TRIES, candidates, quality_order, quick_order
 
 
@@ -152,7 +152,7 @@ def register(app, queue, slots):
                 continue
             with path.open("r") as handle:
                 try:
-                    fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    acquire(handle, shared=True, wait=False)
                 except BlockingIOError:
                     proofs = SOURCE / "selleck_verified.part"
                     count = None

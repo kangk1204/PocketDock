@@ -1,7 +1,6 @@
 """Checkpointed library docking with per-ligand comparison or a shared binding site."""
 
 import csv
-import fcntl
 import hashlib
 import io
 import json
@@ -34,6 +33,7 @@ from library_search import POLICY, hierarchy_plan, replay
 from library_stereo import annotation
 from pose_rmsd import first_pose_sdf, pose_dispersion
 from quality import Excluded, inspect_site, prepared_environment, select_poses
+from runtime_paths import VINA, acquire
 from screening import candidates, screen
 from structures import site_geometry
 
@@ -43,8 +43,7 @@ ENGINE = "vina-1.2.7-meeko-0.8-rdkit-2024.09.6-v2"
 
 @lru_cache(maxsize=1)
 def engine_signature():
-    folder = Path(__file__).resolve().parent
-    with (folder / "tools" / "vina").open("rb") as executable:
+    with VINA.open("rb") as executable:
         binary_sha = hashlib.file_digest(executable, "sha256").hexdigest()
     return {
         "pipeline": ENGINE,
@@ -83,7 +82,7 @@ def initialize():
         ).fetchall():
             with (RUNS / (row[0] + ".lock")).open("a") as handle:
                 try:
-                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    acquire(handle, wait=False)
                 except BlockingIOError:
                     continue
                 db.execute(
@@ -149,7 +148,7 @@ def done_rows(job, *, with_pose=False):
 def run(job):
     with (RUNS / (job + ".lock")).open("a") as handle:
         try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            acquire(handle, wait=False)
         except BlockingIOError:
             return
         _run(job)

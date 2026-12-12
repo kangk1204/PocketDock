@@ -25,6 +25,7 @@ from catalog import DB, ROOT, connect
 from docking import JOBS, parse_sdf, parse_smiles, state, vina_percent
 from interactions import contact_report
 from pose_rmsd import first_pose_sdf, pose_dispersion
+from runtime_paths import VERSION
 from structures import matches, model, site_geometry
 
 queue = ThreadPoolExecutor(max_workers=1)
@@ -51,7 +52,7 @@ async def lifespan(app):
     queue.shutdown(wait=True)
 
 
-app = FastAPI(title="PocketDock", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="PocketDock", version=VERSION, lifespan=lifespan)
 app.add_middleware(
     TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]"]
 )
@@ -70,6 +71,11 @@ def remote_error(request, error):
 @app.exception_handler(ValueError)
 def invalid(request, error):
     return JSONResponse({"detail": str(error)}, status_code=422)
+
+
+@app.get("/api/health")
+def health():
+    return {"app": "PocketDock", "version": VERSION, "catalog": DB.is_file()}
 
 
 @app.get("/")
@@ -339,8 +345,9 @@ def saved_view(job: uuid.UUID):
     info = json.loads(job_file(job, "result.json").read_text())
     site = info["pocket"]
     protein = job_file(job, "structure.pdb").read_text()
-    pose = job_file(job, "poses.pdbqt").read_text()
-    if (info.get("pose_sha256") and info["pose_sha256"] != hashlib.sha256(pose.encode()).hexdigest()):
+    raw_pose = job_file(job, "poses.pdbqt").read_bytes()
+    pose = raw_pose.decode().replace("\r\n", "\n")
+    if (info.get("pose_sha256") and info["pose_sha256"] != hashlib.sha256(raw_pose).hexdigest()):
         raise HTTPException(409, "저장한 포즈의 해시가 일치하지 않습니다.")
     if (info["accession"] != req["accession"]
             or site["id"] != (req.get("pocket") or state_data.get("winner", {}).get("id"))

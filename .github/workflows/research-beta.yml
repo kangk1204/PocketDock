@@ -1,0 +1,44 @@
+name: Research beta
+on:
+  push:
+    branches: [main, release/windows-rc]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qa:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt
+      - run: python -m unittest discover -q
+      - name: Build Windows installer
+        if: runner.os == 'Windows'
+        run: |
+          if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+          ./windows/build.ps1
+      - name: Check installed copy and paths
+        if: runner.os == 'Windows'
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP '연구 도구 PocketDock'
+          $p = Start-Process ./dist/PocketDock-Setup.exe -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$dest`"" -Wait -PassThru
+          if ($p.ExitCode) { throw "Setup failed $($p.ExitCode)" }
+          & "$dest\PocketDock.cmd" --check
+          if ($LASTEXITCODE) { throw 'Bootstrap failed' }
+          if (Test-Path "$dest\data") { throw 'Unexpected embedded data' }
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: PocketDock-Windows-RC
+          path: dist/
+          if-no-files-found: error

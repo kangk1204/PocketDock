@@ -8,7 +8,6 @@ import sys
 import time
 from contextlib import closing
 from os import fstat
-from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import gemmi
@@ -17,9 +16,10 @@ from meeko import MoleculePreparation, PDBQTWriterLegacy
 from rdkit import Chem
 from rdkit.Chem import AllChem
 
-from catalog import DATA, ROOT, connect
+from catalog import DATA, connect
 from interactions import contact_report
 from pose_rmsd import pose_dispersion
+from runtime_paths import VINA
 from structures import site_geometry
 
 JOBS = DATA / "jobs"
@@ -137,7 +137,7 @@ def execute(cmd, folder, log, timeout):
 
 def prepare_receptor(folder, pdb):
     (folder / "receptor.pdbqt").unlink(missing_ok=True)
-    (folder / "structure.pdb").write_text(pdb)
+    (folder / "structure.pdb").write_bytes(pdb.encode())
     protein = [
         line
         for line in pdb.splitlines()
@@ -150,7 +150,7 @@ def prepare_receptor(folder, pdb):
     (folder / "protein.pdb").write_text("\n".join(protein) + "\nEND\n")
     execute(
         [
-            str(Path(sys.executable).parent / "mk_prepare_receptor.py"),
+            sys.executable, "-m", "meeko.cli.mk_prepare_receptor",
             "--read_pdb",
             "protein.pdb",
             "--default_altloc",
@@ -200,7 +200,7 @@ def dock_site(folder, req, row, geo, diameter, present, pdb, fixed_size=None):
     (folder / "poses.pdbqt").unlink(missing_ok=True)
     execute(
         [
-            str(ROOT / "tools/vina"),
+            str(VINA),
             "--receptor",
             "receptor.pdbqt",
             "--ligand",

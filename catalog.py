@@ -1,19 +1,18 @@
 """Install the public HOTPocket v2 data and build the local search catalog."""
 
-from contextlib import closing
 import csv
 import gzip
 import hashlib
-from pathlib import Path
 import re
 import sqlite3
 import tarfile
 import tempfile
+from contextlib import closing
+from pathlib import Path
 
-import requests
+from runtime_paths import DATA
+from runtime_paths import ROOT as ROOT
 
-ROOT = Path(__file__).resolve().parent
-DATA = ROOT / "data"
 CACHE = DATA / "cache"
 DB = DATA / "catalog.sqlite"
 ARCHIVE = CACHE / "hotpocket_csvs.tar.gz"
@@ -33,22 +32,13 @@ DIGEST = "e7d0092a6145a13f1389a6ff372d66c6"
 def fetch(url, path):
     if path.exists():
         return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
-        stage = Path(tmp.name)
-        try:
-            with requests.get(url, stream=True, timeout=(15, 120)) as response:
-                response.raise_for_status()
-                for chunk in response.iter_content(1024 * 1024):
-                    tmp.write(chunk)
-            tmp.flush()
-            stage.replace(path)
-        finally:
-            stage.unlink(missing_ok=True)
+    from downloads import receive
+    checks = {ARCHIVE: DIGEST, KNOWN: "cefd927bddeebb266cd8e7a3e3379ba3"}
+    receive(url, path, checksum=checks.get(path))
 
 
 def connect():
-    db = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
+    db = sqlite3.connect(DB.as_uri() + "?mode=ro", uri=True)
     db.row_factory = sqlite3.Row
     return db
 
