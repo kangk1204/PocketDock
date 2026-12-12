@@ -1,13 +1,18 @@
+import hashlib
+import io
 import json
+import tempfile
 import time
 import uuid
+import zipfile
 from collections import Counter
 from functools import lru_cache
 from threading import RLock
+from pathlib import Path
 from typing import Literal
 
 import requests
-from fastapi import APIRouter, HTTPException, Query, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
 import library_runs as runs
@@ -81,6 +86,41 @@ def require(job):
         raise HTTPException(404, "라이브러리 실행을 찾을 수 없습니다.") from e
 
 
+# Only this audited ZIP is accepted. No user-supplied filenames are extracted.
+LIBRARY_ZIP_SHA256 = "f508bcc2d36f7d800f679e540039d1ac98643981b86189cc76094595e057b7b2"
+LIBRARY_VERSION = "a716e4fa4a4a4913"
+
+
+def install_library(payload):
+    if hashlib.sha256(payload).hexdigest() != LIBRARY_ZIP_SHA256:
+        raise HTTPException(422, "연구팀에서 받은 PocketDock-Library-20261211.zip을 선택하세요.")
+    DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        with (DIR / ".build.lock").open("a") as handle:
+            acquire(handle, wait=False)
+            if (DIR / "current").exists():
+                raise HTTPException(409, "이미 목록이 있습니다. 새로고침하세요.")
+            with tempfile.TemporaryDirectory(dir=DIR) as tmp, zipfile.ZipFile(io.BytesIO(payload)) as z:
+                staged = []
+                for name in (LIBRARY_VERSION + ".json", LIBRARY_VERSION + ".stereo.json", "current"):
+                    dest = DIR / name
+                    content = z.read("libraries/" + name)
+                    if dest.exists():
+                        if dest.read_bytes() != content:
+                            raise HTTPException(409, "같은 버전의 파일 내용이 다릅니다. 기존 자료를 보존했습니다.")
+                        continue
+                    path = Path(tmp) / name
+                    path.write_bytes(content)
+                    staged.append((path, dest))
+                for path, dest in staged:
+                    path.replace(dest)
+    except BlockingIOError:
+        raise HTTPException(409, "목록 생성이 끝나면 다시 시도하세요.")
+    except OSError:
+        raise HTTPException(507, "목록을 저장하지 못했습니다. 디스크 공간과 쓰기 권한을 확인하세요.")
+    return {"version": LIBRARY_VERSION}
+
+
 def register(app, queue, slots):
     router = APIRouter(prefix="/api/library")
     lock = RLock()
@@ -142,6 +182,25 @@ def register(app, queue, slots):
             "target_residues": metrics["target_residues"], "residues": metrics["residues"],
         }
 
+    @router.post("/install")
+    async def import_library(request: Request):
+        from starlette.concurrency import run_in_threadpool
+
+        content = bytearray()
+        async for chunk in request.stream():
+            if len(content) + len(chunk) > 2_000_000:
+                raise HTTPException(413, "설치 파일 대신 화합물 목록 ZIP을 선택하세요.")
+            content.extend(chunk)
+        result = await run_in_threadpool(install_library, content)
+        # The first-launch collector has its own process, separate from docking.
+        worker = getattr(app.state, "library_worker", None)
+        if worker is not None and worker.poll() is None:
+            try:
+                worker.terminate()
+            except ProcessLookupError:
+                pass
+        return result
+
     @router.get("/build-status")
     def build_status():
         version = (
@@ -173,7 +232,11 @@ def register(app, queue, slots):
         if not version:
             worker = getattr(app.state, "library_worker", None)
             stage = "preparing" if worker is not None and worker.poll() is None else "unavailable"
-            return {"stage": stage, "version": None}
+            failure = DIR.parent / "library-error.txt"
+            detail = None
+            if stage == "unavailable" and worker is not None and failure.is_file():
+                detail = failure.read_text(encoding="utf-8", errors="replace")[:100]
+            return {"stage": stage, "version": None, "detail": detail}
         return {"stage": "ready", "version": version}
 
     @router.get("/catalog")

@@ -10,6 +10,44 @@ from runtime_paths import acquire
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_structure_fetch_without_install_label(self):
+        import structures
+
+        with TemporaryDirectory() as folder, patch.object(structures, "CACHE", Path(folder)), patch("catalog.receive") as receive:
+            path, url = structures.coordinates("PDB", "4nr8")
+            receive.assert_called_once_with(url, path, checksum=None, label=None)
+            path.touch()
+            structures.coordinates("PDB", "4nr8")
+            receive.assert_called_once()
+
+    def test_library_zip_requires_exact_bytes_and_preserves_existing_data(self):
+        import io
+        import zipfile
+        import library_api
+        from fastapi import HTTPException
+
+        data = io.BytesIO()
+        version = library_api.LIBRARY_VERSION
+        with zipfile.ZipFile(data, "w") as archive:
+            for filename in [version + ".json", version + ".stereo.json", "current"]:
+                archive.writestr("libraries/" + filename, version if filename == "current" else "{}")
+        payload = data.getvalue()
+        with TemporaryDirectory() as tmp, patch.object(library_api, "DIR", Path(tmp)), patch.object(
+            library_api, "LIBRARY_ZIP_SHA256", hashlib.sha256(payload).hexdigest()
+        ):
+            current = Path(tmp) / "current"
+            with self.assertRaises(HTTPException) as bad:
+                library_api.install_library(payload + b"!")
+            self.assertEqual(bad.exception.status_code, 422)
+            self.assertFalse(current.exists())
+            library_api.install_library(payload)
+            self.assertEqual(current.read_text(), version)
+            current.write_text("existing")
+            with self.assertRaises(HTTPException) as conflict:
+                library_api.install_library(payload)
+            self.assertEqual(conflict.exception.status_code, 409)
+            self.assertEqual(current.read_text(), "existing")
+
     def test_tampered_pose_or_wrong_selection(self):
         digest = hashlib.sha256(b"pose").hexdigest()
         with patch("library_runs.first_pose_sdf", return_value="sdf") as convert:

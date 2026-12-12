@@ -572,6 +572,8 @@ async function loadHistory(onlyAvailable = false) {
   if (rev !== historyRev) return;
   discoverRuns(rows);
   if (onlyAvailable && document.activeElement === $("libHistory")) return;
+  $("noPanels").hidden = rows.length > 0 || !!job;
+  $("libHistory").hidden = !rows.length && !job;
   $("libHistory").replaceChildren(
     opt("", "실행을 선택하세요"),
     ...rows.map((r) =>
@@ -1319,7 +1321,7 @@ $("rnext").onclick = () => {
   $("resultScroll").scrollTop = 0;
   results().catch(error);
 };
-$("refreshHistory").onclick = () => loadHistory().catch(error);
+$("refreshHistory").onclick = () => { singleHistory().catch(error); loadHistory().catch(error); };
 $("libHistory").onchange = () => selectRun($("libHistory").value);
 function askToPause() {
   if (!job || $("pauseBatch").hidden || $("pauseBatch").disabled) return;
@@ -1404,6 +1406,39 @@ async function buildStatus() {
 $("useRelease").onclick = () => {
   if (!busy && !submitting) location.reload();
 };
+let canImport = false;
+async function singleHistory() {
+  const result = await fetch("/api/projects", {cache:"no-store"});
+  if (!result.ok) return;
+  const singles = (await result.json()).items.filter(r => r.kind === "workbench");
+  const menu = $("singleRuns");
+  menu.replaceChildren(opt("", "워크벤치 실행 선택"), ...singles.map(r =>
+    opt(r.id, [r.acc, r.ligand_label, labels[r.status] || r.status, new Date(r.date).toLocaleString("ko-KR")].join(" · "))));
+  menu.hidden = !singles.length;
+  const latest = singles.find(r => r.status === "complete");
+  $("latestSingle").hidden = !latest;
+  if (latest) $("latestSingle").href = "/?run=" + latest.id;
+}
+$("singleRuns").onchange = e => {
+  if (e.target.value) location.href = "/?run=" + e.target.value;
+};
+$("importLibrary").onclick = () => $("libraryFile").click();
+$("libraryFile").onchange = async e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  $("importLibrary").disabled = true;
+  setText("importNote", "파일 확인 중…");
+  try {
+    if (file.size > 2000000) throw Error("설치 파일 대신 화합물 목록 ZIP을 선택하세요.");
+    const res = await fetch("/api/library/install", {method:"POST", body:file});
+    if (!res.ok) throw Error((await res.json()).detail);
+    location.reload();
+  } catch (err) {
+    setText("importNote", err.message);
+    $("importLibrary").disabled = false;
+    e.target.value = "";
+  }
+};
 async function loadCatalog() {
   let state;
   try {
@@ -1416,14 +1451,25 @@ async function loadCatalog() {
   }
   if (!state.version) {
     $("libSetup").disabled = $("libDockSetup").disabled = true;
-    $("catalogUpdate").hidden = false;
+    canImport = state.stage !== "index";
+    $("libraryRecovery").hidden = !canImport || !$("analysis").hidden || !$("archive").hidden;
+    $("libForm").inert = $("members").inert = true;
+    $("libForm").classList.add("not-ready");
+    $("members").classList.add("not-ready");
+    $("catalogUpdate").hidden = !$("analysis").hidden || !$("archive").hidden;
     setText("catalogUpdate", state.stage === "unavailable" ?
-      "화합물 목록을 만들지 못했습니다. 인터넷 연결과 여유 공간을 확인하세요. 진행 중인 작업을 마친 뒤 앱을 다시 열어 주세요." :
+      (state.detail ? state.detail + " · " : "") + "목록 생성이 중단됐습니다. 연구팀 ZIP으로 복구할 수 있습니다." :
       state.stage === "supplier" ? "공급사 재고 확인 중 · " + (state.confirmed_skus ?? 0) + "개 확인" :
       state.stage === "index" ? "구조 필터와 군집 계산 중입니다." :
       "화합물 목록을 준비하고 있습니다. 워크벤치는 지금 사용할 수 있습니다.");
     setTimeout(() => loadCatalog().catch(error), 6000);
     return;
+  }
+  canImport = false;
+  $("libraryRecovery").hidden = true;
+  for (const id of ["libForm","members"]) {
+    $(id).classList.remove("not-ready");
+    $(id).inert = false;
   }
   lock();
   const c = await api("/catalog");
@@ -1480,6 +1526,9 @@ function showPane(id) {
     $(key).hidden = key !== id;
     button.setAttribute("aria-pressed", String(key === id));
   }
+  $("libraryRecovery").hidden = !canImport || !["libForm","members"].includes(id);
+  if (!version) $("catalogUpdate").hidden = !["libForm","members"].includes(id);
+  if (id === "analysis") singleHistory().catch(() => {});
   if (id === "archive") loadArchive().catch(error);
   if (id === "analysis") window.dispatchEvent(new Event("resize"));
 }
@@ -1518,7 +1567,7 @@ if (location.hash === "#analysis") showPane("analysis");
 $("analysisTab").onclick = event => {
   event.preventDefault();
   showPane("analysis");
-  $("libHistory").focus();
+  $("analysis").scrollIntoView({block:"start"});
 };
 loadCatalog().catch(error);
 loadHistory().catch(error);

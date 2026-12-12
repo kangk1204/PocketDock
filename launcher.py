@@ -136,8 +136,10 @@ def main():
                 "화합물 라이브러리를 준비합니다. 워크벤치는 먼저 사용할 수 있습니다.",
                 flush=True,
             )
+            (DATA / "library-error.txt").unlink(missing_ok=True)
             worker = subprocess.Popen(
-                [sys.executable, "launcher.py", "--library"], cwd=ROOT
+                [sys.executable, "launcher.py", "--library"], cwd=ROOT,
+                env=dict(os.environ, POCKETDOCK_FIRST_BUILD="1"),
             )
         else:
             worker = None
@@ -157,8 +159,17 @@ if __name__ == "__main__":
     if "--library" in sys.argv:
         import runpy
 
-        sys.argv = ["library_sources.py"]
-        runpy.run_module("library_sources", run_name="__main__")
-        runpy.run_module("library_catalog", run_name="__main__")
+        for module, step in [("library_sources", "공급사·시험 자료 수집"),
+                             ("library_catalog", "화합물 목록 생성")]:
+            if (DATA / "libraries/current").exists():
+                break
+            sys.argv = [module + ".py"]
+            try:
+                runpy.run_module(module, run_name="__main__")
+            except Exception as exc:
+                status = getattr(getattr(exc, "response", None), "status_code", None)
+                reason = f"HTTP {status}" if status else type(exc).__name__
+                (DATA / "library-error.txt").write_text(f"{step} 중 오류 ({reason})", encoding="utf-8")
+                raise
     else:
         main()

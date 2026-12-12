@@ -44,6 +44,13 @@
           <button id="useRelease" class="textbtn" hidden>최신 패널 열기</button>
         </div>
       </div>
+      <section class="card libcard" id="libraryRecovery" hidden>
+        <h2>연구팀 화합물 목록 불러오기</h2>
+        <p>Notion에서 받은 <b>PocketDock-Library-20261211.zip</b>을 그대로 선택하세요. 압축을 풀 필요가 없습니다.</p>
+        <input type="file" id="libraryFile" accept=".zip" hidden>
+        <button class="primary" id="importLibrary">화합물 목록 ZIP 열기</button>
+        <p id="importNote" role="status"></p>
+      </section>
       <nav class="panel-nav" aria-label="라이브러리 화면">
         <button data-pane="libForm" aria-pressed="true">설정</button>
         <button data-pane="members" aria-pressed="false">화합물 목록</button>
@@ -76,7 +83,7 @@
         <span id="availableEta" class="banner-eta" hidden></span>
       </section>
       <div id="libError" class="error" role="alert"></div>
-      <form id="libForm" autocomplete="off">
+      <form class="not-ready" id="libForm" autocomplete="off">
         <div class="lib-grid">
           <section class="card libcard">
             <h2 data-help="구매 근거가 있는 화합물 중 도킹에 쓸 후보를 고릅니다.">구매 가능 패널</h2>
@@ -247,7 +254,7 @@
           </section>
         </div>
       </form>
-      <section class="card libcard" id="members" hidden>
+      <section class="card libcard not-ready" id="members" hidden>
         <div class="between">
           <h2 data-help="패널에 포함된 화합물과 필터에서 제외된 화합물을 살펴봅니다.">화합물 목록</h2>
           <select id="membership" aria-label="포함 또는 제외 목록">
@@ -295,10 +302,17 @@
         </section>
       </section>
       <section class="card libcard" id="analysis" hidden>
+        <div class="workbench-links">
+          <h2>워크벤치 · 단일 화합물</h2>
+          <a href="/#history">실행 기록 보기 →</a>
+          <select id="singleRuns" aria-label="워크벤치 결과 선택" hidden></select>
+          <a id="latestSingle" hidden>최근 결과 열기 →</a>
+        </div>
         <div class="between">
-          <h2 data-help="저장된 패널 도킹의 진행 상태와 화합물별 결과를 확인합니다.">라이브러리 실행 기록</h2>
+          <h2 data-help="저장된 패널 도킹의 진행 상태와 화합물별 결과를 확인합니다.">라이브러리 · 패널 도킹</h2>
           <button id="refreshHistory" class="textbtn">새로고침</button>
         </div>
+        <p id="noPanels" class="note" hidden>아직 실행한 패널이 없습니다. 한 화합물의 결과는 위 워크벤치에서 열어 보세요.</p>
         <select id="libHistory" aria-label="실행 선택"></select>
         <div id="activeRun" hidden>
           <h3 id="runTitle" data-help="이 실행에 사용한 표적, 포켓, 카테고리와 필터입니다."></h3>

@@ -3,30 +3,49 @@
 <title>프로젝트 · PocketDock</title>
 <link rel="stylesheet" href="/static/style.css">
 <style>
-main{max-width:1050px} .filters,.note-head{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:16px 0}
-.filters input[type=search]{flex:2;min-width:190px}.filters select{flex:1;min-width:150px}
-.filters label{display:flex;align-items:center;gap:6px} input[type=checkbox]{width:18px;height:18px}
-article{margin:14px 0;overflow-wrap:anywhere} .note-head{margin:0 0 10px}.note-head strong{font-size:18px}
-.note-head a{margin-left:auto}summary{cursor:pointer;color:#08695f;font-weight:600}
-form label{display:block;margin:12px 0}textarea{width:100%;min-height:106px}output{margin-left:10px}
-#notice{color:#7d421b}#items{margin:16px 0}button{cursor:pointer}
+main { padding-block:32px 60px }
+.intro {padding:28px 32px; background:linear-gradient(115deg,#103735,#226353);color:white;border-radius:18px}
+.intro h1 {margin:0;font-size:30px}
+.intro p {margin:10px 0 0;color:#e0f2e9;line-height:1.6;word-break:keep-all}
+.filters,.note-head,.meta,.controls {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.filters {margin:22px 0 12px}
+.filters input[type=search] {flex:2 1 280px}
+.filters select {flex:1 1 160px}
+.filters label, .controls label {display:inline-flex;align-items:center;gap:6px}
+input[type=checkbox] {width:17px;height:17px;accent-color:var(--teal)}
+.filters button,.controls button {width:auto;padding:11px 20px;margin:0}
+article {margin:16px 0;padding:22px 26px;overflow-wrap:anywhere}
+.note-head strong {font-size:19px}
+.note-head a {margin-left:auto;color:var(--teal);font-weight:700;text-decoration:none}
+.meta {font-size:13px;color:var(--muted);margin:10px 0}
+.kind {background:#e4f3ed;color:#095d51;padding:4px 10px;border-radius:6px;font-weight:650;font-size:13px}
+.ligand {font:14px/1.6 var(--mono);margin:12px 0}
+.run-id {font:12px var(--mono);color:var(--muted)}
+article details {margin:16px 0 0;padding:14px 0 0;border:0;border-top:1px solid var(--line)}
+article summary {cursor:pointer;color:#08695f;font-weight:650}
+form label {display:block;margin:12px 0}
+textarea {width:100%;min-height:100px}
+#notice {color:#7d421b} #count {color:var(--muted)} button{cursor:pointer}
+@media(max-width:640px){article,.intro {padding:18px}.filters>*{max-width:100%}.note-head a {margin-left:0}}
 </style>
-<header><div class="navwrap"><a class="brand" href="/">⬡ PocketDock</a><nav><a class="tab" href="/">워크벤치</a><a class="tab" href="/library">라이브러리</a><a class="tab current" href="/projects">프로젝트</a></nav></div></header>
-<main><h1>프로젝트</h1>
-<p>같은 프로젝트 이름을 입력하면 여러 실행을 모아 볼 수 있어요. 메모는 이 컴퓨터에만 저장됩니다.</p>
+<body><header><div class="navwrap"><a class="brand" href="/"><span class="logo">⬡</span>PocketDock</a>
+<nav aria-label="주 메뉴"><a class="tab" href="/">워크벤치</a><a class="tab" href="/library">라이브러리</a><a class="tab" href="/#history">실행 기록</a><a class="tab" href="/library#analysis">결과 분석</a><a class="tab current" aria-current="page" href="/projects">프로젝트</a><a class="tab" href="/static/help.html">도움말</a></nav><span class="engine">AutoDock Vina <b>1.2.7</b></span></div></header>
+<main>
+<div class="intro"><h1>프로젝트</h1>
+<p>워크벤치와 라이브러리에서 실행한 실험을 한곳에서 관리하세요.<br>연구 노트에 같은 프로젝트 이름을 저장하면 실험을 모아 볼 수 있습니다. 메모는 이 PC에만 저장됩니다.</p></div>
 <div class="filters"><input type="search" id="search" aria-label="실행 검색" placeholder="표적, 구조, 실행 ID, 메모 검색">
 <select id="group" aria-label="프로젝트 선택"></select>
 <label><input id="starred" type="checkbox">즐겨찾기</label>
-<button class="primary" id="export" disabled>연구 노트 저장 (.txt)</button></div>
+<button class="primary" id="export" disabled>노트 내보내기 (.txt)</button></div>
 <p id="notice" role="status"></p><small id="count"></small><div id="items"></div>
 <template id="item"><article class="card">
-<div class="note-head"><strong></strong><a>결과 열기 →</a></div>
-<p class="note"></p>
+<div class="note-head"><span class="kind"></span><strong></strong><a>결과 열기 →</a></div>
+<div class="ligand"></div><div class="meta"></div>
 <details><summary>연구 노트</summary>
 <form><label>프로젝트 이름<input name="project" maxlength="100" list="names"></label>
 <label>실험 목적<input name="purpose" maxlength="300"></label>
 <label>메모<textarea name="memo" maxlength="5000"></textarea></label>
-<label><input type="checkbox" name="favorite"> 즐겨찾기</label>
-<button class="primary">저장</button><output role="status"></output></form></details>
+<div class="run-id"></div><div class="controls"><label><input type="checkbox" name="favorite"> 즐겨찾기</label>
+<button class="primary">저장</button><output role="status"></output></div></form></details>
 </article></template><datalist id="names"></datalist></main>
-<script src="/static/projects.js"></script></html>
+<script src="/static/projects.js"></script></body></html>

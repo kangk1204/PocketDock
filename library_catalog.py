@@ -5,6 +5,7 @@ import gzip
 import hashlib
 import json
 import math
+import os
 import re
 from collections import Counter, defaultdict
 from datetime import date
@@ -568,4 +569,5 @@ if __name__ == "__main__":
         acquire(lock)
         with (SRC / ".collect.lock").open("a") as source_lock:
             acquire(source_lock, shared=True)
-            build()
+            if os.environ.get("POCKETDOCK_FIRST_BUILD") != "1" or not (DIR / "current").exists():
+                build()

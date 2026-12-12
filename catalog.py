@@ -31,9 +31,10 @@ UNIPROT = (
 DIGEST = "e7d0092a6145a13f1389a6ff372d66c6"
 
 
-def fetch(url, path, label):
+def fetch(url, path, label=None):
     if path.exists():
-        print(f"{label} · {path.name} 저장된 파일 사용", flush=True)
+        if label:
+            print(f"{label} · {path.name} 저장된 파일 사용", flush=True)
         return
     checks = {ARCHIVE: DIGEST, KNOWN: "cefd927bddeebb266cd8e7a3e3379ba3"}
     receive(url, path, checksum=checks.get(path), label=label)

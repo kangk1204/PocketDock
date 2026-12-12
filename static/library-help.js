@@ -8,9 +8,14 @@
   function hide() {
     clearTimeout(leaveTimer);
     if (visible) visible.hidden = true;
+    resize.disconnect();
     visible = null;
     anchor = null;
   }
+
+  const resize = new ResizeObserver(() => {
+    if (anchor && !anchor.getClientRects().length) hide();
+  });
 
   function position() {
     if (!visible) return;
@@ -49,6 +54,7 @@
     function show() {
       hide();
       anchor = term;
+      resize.observe(term);
       visible = tip;
       tip.hidden = false;
       position();
