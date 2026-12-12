@@ -27,7 +27,7 @@ def notices():
         "AutoDock Vina 1.2.7, Python and Python packages are obtained at first launch.",
         "Python package terms are available with installed package metadata.",
         "Research databases are not embedded. Consult each source before redistribution.",
-        "Data sources and references are listed in the installed README.md.",
+        "Data sources and references are listed in docs/Reference-KO.md.",
     ]
     for path in LICENSES:
         text.extend([path, (ROOT / path).read_text(encoding="utf-8")])
@@ -55,7 +55,12 @@ def build():
                     "/" not in rel and not rel.startswith("test_")
                 ):
                     archive.write(ROOT / rel, rel)
-            for rel in ("tools/af2_v1_anchors.tsv", "tools/Vina-LICENSE", "README.md"):
+            for rel in (
+                "tools/af2_v1_anchors.tsv", "tools/Vina-LICENSE",
+                "README.md", "README.ko.md", "docs/Results.md", "docs/Reference-KO.md",
+                "docs/cluster-audit.md", "docs/Release-Notes.md",
+                "docs/QuickStart-EN.pdf", "docs/QuickStart-KO.pdf",
+            ):
                 archive.write(ROOT / rel, rel)
             for rel in ("requirements.lock", "PocketDock.cmd"):
                 archive.writestr(
