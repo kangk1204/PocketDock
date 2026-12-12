@@ -77,6 +77,11 @@ def prepare():
         )
     run(VINA, "--version")
     run(sys.executable, "-c", "import app, meeko.cli.mk_prepare_receptor, websockets, win32job")
+    from evaluation_worker import check_worker
+
+    print("계산 프로세스 시작 확인 중", flush=True)
+    check_worker(DATA)
+    print("계산 프로세스 시작 확인 완료", flush=True)
 
 
 def open_when_ready(server, stop, installing):

@@ -5,8 +5,10 @@ import signal
 import subprocess
 import sys
 import threading
+from pathlib import Path
+from uuid import uuid4
 
-from runtime_paths import ROOT
+from runtime_paths import DATA, ROOT, VERSION
 
 
 def supervise():
@@ -15,7 +17,9 @@ def supervise():
         import win32api
         import win32job
 
-        handle = win32job.CreateJobObject(None, None)
+        # The packaged pywin32 binding requires a string. Never share a job
+        # between a calculation, a report and the startup check.
+        handle = win32job.CreateJobObject(None, f"PocketDock-{uuid4().hex}")
         info = win32job.QueryInformationJobObject(
             handle, win32job.JobObjectExtendedLimitInformation
         )
@@ -41,6 +45,16 @@ def supervise():
 
     threading.Thread(target=watch_parent, daemon=True).start()
     return handle
+
+
+def worker_error(log, code):
+    location = log
+    if os.name == "nt" and "LOCALAPPDATA" in os.environ:
+        local = Path(os.environ["LOCALAPPDATA"])
+        if log.is_relative_to(local):
+            location = Path("%LOCALAPPDATA%") / log.relative_to(local)
+    hint = "Windows 키 + R을 누르고 아래 경로를 붙여 넣으세요." if os.name == "nt" else "아래 로그 파일을 확인하세요."
+    return f"계산 프로세스가 중단되었습니다(종료 코드 {code}). {hint}\n{location}"
 
 
 class ProcessTree:
@@ -73,9 +87,7 @@ class ProcessTree:
         try:
             code = child.wait(timeout=timeout)
             if code and not self.stopped:
-                raise RuntimeError(
-                    "계산 프로세스가 중단되었습니다. 실행 로그를 확인하세요."
-                )
+                raise RuntimeError(worker_error(log, code))
         finally:
             with self.lock:
                 self._terminate(child)
@@ -100,12 +112,23 @@ class ProcessTree:
                 self._terminate(self.child)
 
 
+def check_worker(folder=DATA):
+    """Exercise the installed process and shutdown guard before accepting work."""
+    log = folder / "worker-check.log"
+    ProcessTree().run("check", VERSION, log, timeout=30)
+    output = log.read_text(encoding="utf-8", errors="replace").splitlines()
+    if f"PocketDock worker {VERSION}" not in output:
+        raise RuntimeError(f"계산 프로세스의 시작을 확인하지 못했습니다. {log}")
+
+
 if __name__ == "__main__":
     kind, job = sys.argv[1:]
     if os.name != "nt" and os.getpgrp() != os.getpid():
         raise SystemExit("Start via PocketDock")
     containment = supervise()
-    if kind in ("report-library", "report-workbench"):
+    if kind == "check":
+        print(f"PocketDock worker {VERSION}", flush=True)
+    elif kind in ("report-library", "report-workbench"):
         import psutil
 
         try:

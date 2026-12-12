@@ -547,6 +547,49 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(reports.status("library", job), "ready")
             self.assertEqual(reports.destination("library", job).read_bytes(), b"zip")
 
+    def test_windows_workers_get_distinct_string_job_names_and_kill_on_close(self):
+        import sys
+        from unittest.mock import Mock
+        import evaluation_worker as worker
+
+        api = Mock()
+        jobs = Mock(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE=8192)
+        names = []
+
+        def create(attributes, name):
+            if not isinstance(name, str) or not name:
+                raise TypeError("None is not a valid string in this context")
+            names.append(name)
+            return object()
+
+        jobs.CreateJobObject.side_effect = create
+        jobs.QueryInformationJobObject.return_value = {"BasicLimitInformation": {"LimitFlags": 1}}
+        with patch.dict(sys.modules, win32api=api, win32job=jobs), \
+                patch.object(worker.os, "name", "nt"), patch.object(worker.threading, "Thread"):
+            for _ in range(2):
+                handle = worker.supervise()
+                jobs.SetInformationJobObject.assert_called_with(
+                    handle, jobs.JobObjectExtendedLimitInformation,
+                    {"BasicLimitInformation": {"LimitFlags": 8193}},
+                )
+                jobs.AssignProcessToJobObject.assert_called_with(handle, api.GetCurrentProcess())
+        self.assertEqual(len(set(names)), 2)
+
+    def test_startup_probe_requires_a_fresh_success_marker(self):
+        import evaluation_worker as worker
+
+        worker.check_worker(self.root)
+        log = self.root / "worker-check.log"
+        self.assertIn(worker.VERSION, log.read_text())
+        with patch.object(worker.subprocess, "Popen") as start:
+            child = start.return_value
+            child.wait.return_value = 0
+            with self.assertRaisesRegex(RuntimeError, "worker-check.log"):
+                worker.check_worker(self.root)
+            child.wait.return_value = 1
+            with self.assertRaisesRegex(RuntimeError, r"종료 코드 1[\s\S]*worker-check.log"):
+                worker.check_worker(self.root)
+
     def test_worker_tree_dies_when_server_pipe_closes(self):
         import os
         import subprocess

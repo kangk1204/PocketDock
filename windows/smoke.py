@@ -28,6 +28,8 @@ def check(root):
         for module in (app, receptor_context, evaluation_worker, catalog, screening, structures):
             if Path(module.__file__).resolve().parent != root:
                 raise RuntimeError(f"Unexpected module path: {module.__file__}")
+        evaluation_worker.check_worker(Path(data))
+        print("Packaged worker startup OK")
         path = Path(data).resolve() / "cache" / "4nr8.cif"
         url = "https://files.rcsb.org/download/4NR8.cif"
         content = b"data_4NR8\n_entry.id 4NR8\n"

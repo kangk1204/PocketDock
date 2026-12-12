@@ -71,12 +71,14 @@ def recycle(folder):
     )
     # Request recycling explicitly. Never retry by deleting the directory directly.
     operation.SetOperationFlags(shellcon.FOF_SILENT | shellcon.FOF_NOERRORUI |
-                                shellcon.FOF_NOCONFIRMATION | 0x00080000)  # FOFX_RECYCLEONDELETE
+                                shellcon.FOF_ALLOWUNDO | shellcon.FOF_NOCONFIRMATION |
+                                0x00080000)  # FOFX_RECYCLEONDELETE
     item = shell.SHCreateItemFromParsingName(str(folder), None, shell.IID_IShellItem)
     operation.DeleteItem(item)
     operation.PerformOperations()
-    if operation.GetAnyOperationsAborted() or folder.exists():
-        raise OSError("Recycle failed")
+    if folder.exists():
+        reason = "작업 취소" if operation.GetAnyOperationsAborted() else "폴더가 남아 있음"
+        raise OSError(reason)
 
 
 def update(home, data, local, desktop):
@@ -88,6 +90,7 @@ def update(home, data, local, desktop):
     if not current:
         raise ValueError("Unknown installation")
     shortcut(home, desktop)
+    deferred = []
     for folder in base.iterdir():
         try:
             old = release(folder)
@@ -95,7 +98,10 @@ def update(home, data, local, desktop):
                 recycle(folder)
                 print("이전 버전을 휴지통으로 옮겼습니다.", folder.name, flush=True)
         except Exception as exc:
-            print("이전 설치 폴더를 정리하지 못했습니다.", folder.name, exc, flush=True)
+            deferred.append(f"{folder.name} ({str(exc) or type(exc).__name__})")
+    if deferred:
+        print("새 버전은 실행 중입니다. 이전 설치 폴더의 휴지통 이동은 보류했습니다.",
+              *deferred, sep="\n  ", flush=True)
 
 
 def finish(home, data):
