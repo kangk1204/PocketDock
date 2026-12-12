@@ -60,6 +60,7 @@ func install(check bool) error {
 	fmt.Println("Install location:", target)
 	fmt.Println("Online setup requires at least 6 GB free space. Research files stay in LocalAppData/PocketDock/data.")
 	if !check {
+		fmt.Println("Close any running PocketDock server first. After startup, older installations will move to the Recycle Bin.")
 		fmt.Print("Install and start PocketDock? [y/N] ")
 		input, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 		if strings.ToLower(strings.TrimSpace(input)) != "y" {
@@ -86,12 +87,7 @@ func install(check bool) error {
 	if check {
 		cmd.Args = append(cmd.Args, "--check")
 	} else {
-		shortcut := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-			`$ErrorActionPreference='Stop'; $d=[Environment]::GetFolderPath('DesktopDirectory'); $s=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $d 'PocketDock RC.lnk')); $s.TargetPath=(Join-Path $env:PD_HOME 'PocketDock.cmd'); $s.WorkingDirectory=$env:PD_HOME; $s.Save()`)
-		shortcut.Env = append(os.Environ(), "PD_HOME="+target)
-		if err := shortcut.Run(); err != nil {
-			fmt.Println("Desktop shortcut unavailable. Run PocketDock.cmd in", target)
-		}
+		cmd.Args = append(cmd.Args, "--install")
 	}
 	cmd.Dir = target
 	cmd.Stdout = os.Stdout

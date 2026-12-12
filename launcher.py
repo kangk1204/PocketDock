@@ -8,7 +8,6 @@ import socket
 import subprocess
 import sys
 import threading
-import time
 import urllib.request
 import webbrowser
 from pathlib import Path
@@ -80,12 +79,22 @@ def prepare():
     run(sys.executable, "-c", "import app, meeko.cli.mk_prepare_receptor")
 
 
-def open_when_ready():
+def open_when_ready(server, stop, installing):
     for _ in range(90):
-        if running():
+        if stop.is_set():
+            return
+        if server.started and running() and not stop.is_set():
+            if installing:
+                try:
+                    from windows_update import finish
+
+                    finish(ROOT, DATA)
+                except Exception as exc:
+                    print("설치 마무리 중 오류가 발생했습니다.", exc, flush=True)
+                    print("다음에는 이 파일을 실행하세요.", ROOT / "PocketDock.cmd", flush=True)
             webbrowser.open(URL)
             return
-        time.sleep(1)
+        stop.wait(1)
     print("브라우저에서 직접 열어 주세요.", URL)
 
 
@@ -146,10 +155,15 @@ def main():
         from app import app
 
         app.state.library_worker = worker
-        threading.Thread(target=open_when_ready, daemon=True).start()
+        server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=8078))
+        stop = threading.Event()
+        opener = threading.Thread(target=open_when_ready, args=(server, stop, sys.argv[1:] == ["--install"]))
+        opener.start()
         try:
-            uvicorn.run(app, host="127.0.0.1", port=8078)
+            server.run()
         finally:
+            stop.set()
+            opener.join()
             if worker and worker.poll() is None:
                 worker.terminate()
                 worker.wait()
