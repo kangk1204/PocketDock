@@ -15,7 +15,8 @@ nearby.className = "pose-nearby";
 const hover = document.createElement("div");
 hover.className = "pose-hover";
 stage.append(hover);
-frame.append(tools, stage, nearby);
+const contextPanel = document.createElement("div");
+frame.append(tools, stage, contextPanel, nearby);
 const refocus = document.getElementById("refocusPose");
 tools.append(refocus);
 refocus.className = "";
@@ -210,6 +211,7 @@ function exportPose() {
 
 function setPoseVisible(visible) {
   extra.hidden = !visible;
+  if (!visible) contextPanel.replaceChildren();
   if (!visible) {
     overlay.hidden = true;
     ruler.setAttribute("aria-pressed",false);
@@ -407,7 +409,8 @@ function drawLibraryPose(view, name, current) {
         typeParams: { sizeFactor: 0.13, alpha: 0.88, ignoreHydrogens: true },
       });
       ligand = await loadPoseStructure(plugin, view.pose_sdf, "sdf", name);
-      await builder.representation.addRepresentation(ligand, {
+      next.contextLayers = {};
+      next.contextLayers.pose = await builder.representation.addRepresentation(ligand, {
         type: "ball-and-stick", color: "element-symbol",
         colorParams: { carbonColor: { name: "uniform", params: { value: 0xff69a6 } } },
         typeParams: { sizeFactor: 0.32, ignoreHydrogens: true, multipleBonds: "symmetric" },
@@ -430,6 +433,29 @@ function drawLibraryPose(view, name, current) {
       button.setAttribute("aria-pressed", !!next[key]);
     }
     scene = next;
+    ReceptorContext.mount(contextPanel, view.receptor_context, view.protein,
+      (key, on, lines, color, zoom) => {
+        const change = poseDrawing.catch(() => {}).then(async () => {
+          if (next !== scene || !current()) return;
+          if (!next.contextLayers[key]) {
+            const original = await loadPoseStructure(plugin, lines.join("\n")+"\nEND\n", "pdb", "원본 성분");
+            next.contextLayers[key] = await builder.representation.addRepresentation(original, {
+              type:"spacefill", color:"uniform", colorParams:{value:parseInt(color.slice(1),16)},
+              typeParams:{sizeFactor:0.36, ignoreHydrogens:true}
+            });
+          }
+          if (next !== scene || !current()) return;
+          plugin.state.data.updateCellState(next.contextLayers[key].ref, {isHidden:!on});
+          if (zoom) {
+            const points = zoom.map(row => [30,38,46].map(i => Number(row.slice(i,i+8))));
+            const center = [0,1,2].map(i => points.reduce((s,p)=>s+p[i],0)/points.length);
+            const radius = Math.max(...points.map(p=>Math.hypot(...p.map((v,i)=>v-center[i]))));
+            focusPose({center,radius}, 3);
+          }
+        });
+        poseDrawing = change.catch(() => {});
+        return change;
+      });
     plugin.managers.camera.focusSphere(scene.ligand, { minRadius: 4, extraRadius: 3, durationMs: 0 });
   });
   poseDrawing = draw;

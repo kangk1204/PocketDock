@@ -76,7 +76,7 @@
     const current = () => token === revision;
     try {
       await drawLibraryPose({
-        pocket_id: view.id, protein: data.proteins[pocket.protein], selection: pocket.selection, pose_sdf: view.sdf,
+        receptor_context: view.receptor_context, pocket_id: view.id, protein: data.proteins[pocket.protein], selection: pocket.selection, pose_sdf: view.sdf,
       }, selection.name, current);
       if (current()) message("");
     } catch (error) {
@@ -162,7 +162,7 @@
     for (const r of matches) {
       const tr = body.insertRow();
       const button = document.createElement("button");
-      button.textContent = r.name;
+      button.textContent = button.title = r.name;
       button.setAttribute("aria-pressed", "false");
       tr.onclick = () => {
         select(r, tr);

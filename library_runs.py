@@ -38,6 +38,7 @@ from quality import Excluded, inspect_site, overlap_names, pdbqt_xyz, prepared_e
 from runtime_paths import VINA, acquire
 from screening import candidates, csv_cell, read_candidate, screen
 from structures import site_geometry
+from receptor_context import describe, columns as context_columns
 
 RUNS = DATA / "library_runs"
 ENGINE = "vina-1.2.7-meeko-0.8-rdkit-2024.09.6-v2"
@@ -417,7 +418,10 @@ def _run(job):
                         fields = json.loads(metrics or "{}")
                         if "removed_overlap" not in fields:
                             fields["removed_overlap"] = overlap_names(site[5], pdbqt_xyz(pose.splitlines()))
-                            metrics = json.dumps(fields)
+                        if fields.get("pose_sha256") == hashlib.sha256(pose.encode()).hexdigest():
+                            ctx = describe(pdb, geo["selection"], row, pose)
+                            fields.update(context_review=ctx["review"], context_summary=ctx["summary"])
+                        metrics = json.dumps(fields)
                     stage += " · 캐시"
                 else:
                     metrics, pose, detail, val = None, None, "", None
@@ -475,7 +479,10 @@ def _run(job):
                             )
                         )
                         pose = (work / "poses.pdbqt").read_text().split("ENDMDL", 1)[0]
-                        metrics = json.dumps(dict(json.loads(metrics), pose_sha256=hashlib.sha256(pose.encode()).hexdigest()))
+                        ctx = manifest.get("receptor_context") or describe(pdb, geo["selection"], row, pose)
+                        metrics = json.dumps(dict(json.loads(metrics),
+                            pose_sha256=hashlib.sha256(pose.encode()).hexdigest(),
+                            context_review=ctx["review"], context_summary=ctx["summary"]))
                         status = "accepted"
                     except Excluded as e:
                         val = None
@@ -765,7 +772,20 @@ def score_context(rows):
                        site_z=round((mean - row["energy"]) / sd, 3) if sd else None)
 
 
-def result_rows(job):
+def pose_context(protein, selection, pose, metrics, site, metadata):
+    """Only annotate archived poses that can be tied to both original files."""
+    verified = (site or metadata).get("protein_sha256") and (
+        (site or {}).get("pose_sha256") or metrics.get("pose_sha256"))
+    row = metadata.get("pocket", {})
+    if site:
+        row = next((c for c in metadata.get("candidates", []) if c["id"] == site["pocket"]), None)
+        if row is None:
+            row = {"id": site["pocket"], "sid": site.get("structure"), "kind": site.get("kind"),
+                   "method": site.get("method"), "label": site.get("label")}
+    return describe(protein if verified else None, selection, row, pose)
+
+
+def result_rows(job, *, annotate=False):
     req = json.loads(getjob(job)["request"])
     items = {r["id"]: r for r in members(req)}
     # Use the original panel's frozen exclusion reasons, never the current catalog.
@@ -778,6 +798,18 @@ def result_rows(job):
     supplement = compound_index(reference) if reference and reference != version else {}
     results = done_rows(job, with_pose=True)
     fixed = fixed_metadata(job, req)
+    directory = RUNS / job
+    fixed_meta = {}
+    if annotate and fixed:
+        try:
+            fixed_meta = json.loads((directory / "site.json").read_text())
+        except (OSError, ValueError):
+            pass
+
+    @lru_cache(maxsize=6)
+    def archived_protein(key):
+        return saved_protein(directory, {"protein_sha256": key} if key else None)
+
     conflicts = quarantine()
     current_file = DIR / "current"
     current = current_file.read_text().strip() if current_file.exists() else version
@@ -817,7 +849,8 @@ def result_rows(job):
                     water_version = current
                     break
         stereo = annotation(version, r)
-        key, smiles = pose_identity(result.pop("pose", None))
+        pose = result.pop("pose", None)
+        key, smiles = pose_identity(pose)
         flags = []
         isolated = any(o.get("sku") in conflicts for o in r["offers"])
         if isolated:
@@ -844,11 +877,28 @@ def result_rows(job):
         # Only a passing pose has a representative structure and pocket.
         accepted = result.get("status") == "accepted"
         # This is pose context, not an identity mismatch. Leave ranking intact.
-        if accepted and metrics.get("removed_overlap"):
-            flags.append("제거된 성분과 위치 겹침 · " + metrics["removed_overlap"])
+        if accepted and metrics.get("context_review") and metrics.get("context_summary"):
+            flags.append("대표 포즈 · " + metrics["context_summary"])
+        elif accepted and "context_review" not in metrics and metrics.get("removed_overlap"):
+            flags.append("대표 포즈와 겹치는 제거 성분 · " + metrics["removed_overlap"])
         site = (metrics.get("representative") or {}) if accepted else {}
         common = fixed if accepted else {}
         pocket = common.get("id") or site.get("pocket")
+        if annotate and accepted and pose:
+            try:
+                meta = site or fixed_meta
+                if meta.get("protein_sha256") and metrics.get("pose_sha256"):
+                    if (site and site.get("cid") != result["cid"]) or (not site and
+                            fixed_meta.get("pocket", {}).get("id") != req["pocket"]):
+                        raise ValueError("저장된 포켓 또는 화합물이 다릅니다.")
+                    if hashlib.sha256(pose.encode()).hexdigest() != metrics["pose_sha256"]:
+                        raise ValueError("저장된 포즈 해시가 다릅니다.")
+                    protein = archived_protein(site.get("protein_sha256"))
+                    result["receptor_context"] = pose_context(
+                        protein, (site or fixed_meta["geometry"])["selection"], pose, metrics,
+                        site, meta)
+            except (ValueError, OSError, KeyError, TypeError):
+                result["receptor_context"] = None
         if pocket and rank:
             pockets[pocket] += 1
         result.update(
@@ -923,9 +973,10 @@ def csv_result(job):
             "tier_rank", "warnings", "PAINS", "water_observations", "water_release", "pocket_rank", "product_review", "view_note",
             "heavy_atoms", "vina_le", "site_n", "site_mean", "site_sd", "site_z", "standard_exclusions",
             "configured_structure", "configured_pocket_id", "configured_method", "configured_label",
+            "context_summary", "reference_ligand", "overlap_components",
         ]
     )
-    for r in result_rows(job):
+    for r in result_rows(job, annotate=True):
         offer = r["offer"]
         writer.writerow(map(csv_cell,
             [
@@ -973,6 +1024,7 @@ def csv_result(job):
                 r["heavy_atoms"], r["vina_le"], r["site_n"], r["site_mean"], r["site_sd"], r["site_z"],
                 " / ".join(r["standard_exclusions"]),
                 r["fixed"].get("sid"), r["fixed"].get("id"), r["fixed"].get("method"), r["fixed"].get("label"),
+                *context_columns(r.get("receptor_context")),
             ]
         ))
     return "\ufeff" + out.getvalue()

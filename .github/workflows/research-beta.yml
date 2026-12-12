@@ -46,6 +46,9 @@ jobs:
           }
           $homeDir = Get-ChildItem "$env:LOCALAPPDATA/Programs/PocketDockRC" -Directory
           if (@($homeDir).Count -ne 1) { throw 'Unexpected install paths' }
+          if (!(Select-String -SimpleMatch $homeDir.Name -Path "$dest/PocketDock-Verify.cmd" -Quiet)) { throw 'Verification launcher mismatch' }
+          python -c "import sys; from pathlib import Path; from windows.verify_windows import check_package; check_package(Path(sys.argv[1]))" $dest
+          if ($LASTEXITCODE) { throw 'Package checksum failed' }
           if (Test-Path "$($homeDir.FullName)/data") { throw 'Unexpected embedded data' }
           & "$($homeDir.FullName)/.venv/Scripts/python.exe" -c "import sys;sys.path.insert(0,sys.argv[1]);import app,windows_update;from pathlib import Path;assert windows_update.release(Path(sys.argv[1]));print(app.VERSION)" $homeDir.FullName
           if ($LASTEXITCODE) { throw 'Installed app import failed' }

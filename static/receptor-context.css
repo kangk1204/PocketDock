@@ -1,0 +1,18 @@
+.rc-review {margin:14px 0;padding:15px 16px;background:#f4f9f7;color:#254942;border:1px solid #d8e7e0;border-radius:12px;font:500 13px/1.55 system-ui,sans-serif;word-break:keep-all;overflow-wrap:anywhere}
+.rc-summary,.rc-layers {display:flex;gap:7px;flex-wrap:wrap;align-items:center}
+.rc-summary {justify-content:space-between;color:#08655c}
+.rc-summary strong {font-size:15px}
+.rc-review .rc-layers {margin:12px 0}
+.rc-review p {margin:7px 0 0;font-size:12px;color:#516b64}
+.rc-review p:empty {display:none}
+.rc-review button {width:auto;min-height:33px;margin:0;display:inline-flex;align-items:center;gap:7px;padding:5px 10px;font:inherit;font-size:12px;border:1px solid #cbdcd6;border-radius:8px;background:white;color:#244540;cursor:pointer}
+.rc-layers button::before {content:"";border-radius:50%;width:10px;height:10px;background:var(--layer);border:1px solid #0002}
+.rc-layers button[aria-pressed=true] {background:#163e3a;color:white;border-color:#163e3a}
+.rc-review button:hover,.rc-review button:focus-visible {outline:2px solid #288579;outline-offset:1px}
+.rc-review details {border:0;margin:0;padding:0}
+.rc-review summary {cursor:pointer;font-size:13px;color:#07695c;padding:3px 0}
+.rc-components {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:5px;max-height:180px;overflow:auto;padding:4px;margin-top:6px}
+.rc-components button {justify-content:space-between;font-variant-numeric:tabular-nums}
+.rc-components span {color:#087265;font-weight:650}
+.rc-review:empty,.rc-review[hidden],#bestStage[hidden]+.rc-review {display:none}
+.pose-frame.expanded .rc-review {max-height:25vh;overflow:auto;flex-shrink:0}

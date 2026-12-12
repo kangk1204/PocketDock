@@ -438,7 +438,10 @@ html:has(#batchNotice[data-pinned]:not([hidden])) {
 #resultScroll tbody tr:hover { background: #f0f7f2; }
 #resultScroll td:first-child { overflow-wrap: anywhere; }
 #resultScroll .textbtn {
-  display: block;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
   width: 100%;
   min-height: 32px;
   font-size: 14px;

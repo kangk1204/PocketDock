@@ -25,6 +25,7 @@ from quality import (
     select_poses,
 )
 from structures import coordinates, site_geometry
+from receptor_context import describe, columns
 
 QUICK_SUCCESSES = 3
 QUICK_TRIES = 48
@@ -49,7 +50,7 @@ COLUMNS = [
     "pose_rmsd_n",
     "pose_rmsd_status",
     "detail",
-    "removed_overlap",
+    "removed_overlap", "context_summary", "reference_ligand", "overlap_components",
 ]
 RECEPTOR_FILES = ["structure.pdb", "protein.pdb", "receptor.pdbqt", "receptor.log"]
 POSE_FILES = ["poses_raw.pdbqt", "poses.pdbqt", "vina.conf", "vina.log"]
@@ -323,9 +324,13 @@ def screen(folder, req, diameter, *, candidate_rows=None, batch_progress=None):
             dispersion = pose_dispersion(work / "poses.pdbqt", len(result["energies"]))
             result["quality"].update(dispersion)
             score = result["energies"][0]
+            pose = (work / "poses.pdbqt").read_text().split("ENDMDL", 1)[0]
+            result["receptor_context"] = describe(pdb, geo["selection"], row, pose)
+            note, reference, overlap = columns(result["receptor_context"])
             summary["completed"] += 1
             write_record(
-                dict(row, **result["quality"], status="complete", vina_kcal_mol=score)
+                dict(row, **result["quality"], status="complete", vina_kcal_mol=score,
+                     context_summary=note, reference_ligand=reference, overlap_components=overlap)
             )
             f.flush()
             entry = {k: row[k] for k in ("id", "kind", "sid", "method", "label")}
@@ -337,7 +342,6 @@ def screen(folder, req, diameter, *, candidate_rows=None, batch_progress=None):
                 dropped = top.pop()
                 (views / f"{dropped['id']}.json").unlink(missing_ok=True)
             if entry in top:
-                pose = (work / "poses.pdbqt").read_text().split("ENDMDL", 1)[0]
                 save_candidate(folder, req["accession"], entry, pdb, geo["selection"], result["vina"], pose)
             if best is None or (score, row["id"]) < (
                 best["energies"][0],

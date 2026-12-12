@@ -49,7 +49,8 @@ def runtime_files():
     if untracked:
         raise ValueError("Untracked application files: " + ", ".join(untracked))
     files = tracked_paths()
-    required = {"analysis_reports.py", "repeat_api.py", "evaluation_worker.py",
+    required = {"receptor_context.py", "static/receptor-context.js", "static/receptor-context.css",
+                "analysis_reports.py", "repeat_api.py", "evaluation_worker.py",
                 "static/workbench-report.html", "static/workbench-report.js"}
     if required.difference(files):
         raise ValueError(f"Missing application files: {sorted(required.difference(files))}")
@@ -119,9 +120,29 @@ def build():
             cwd=folder,
             check=True,
         )
-        if (folder / "payload.zip").read_bytes() not in exe.read_bytes():
+        payload = (folder / "payload.zip").read_bytes()
+        if payload not in exe.read_bytes():
             raise RuntimeError("Embedded payload not found")
+    # Bind verification to this exact installed payload, even with several RCs present.
+    payload_id = hashlib.sha256(payload).hexdigest()[:24]
+    verify = (r"""@echo off
+setlocal
+chcp 65001 >nul
+set "PY=%LOCALAPPDATA%\Programs\PocketDockRC\@BUILD@\.venv\Scripts\python.exe"
+if not exist "%PY%" (
+  echo 이 폴더의 PocketDock-Setup.exe로 먼저 설치하고 앱을 열어 주세요.
+  pause
+  exit /b 1
+)
+"%PY%" -I -X utf8 "%~dp0verify_windows.py"
+set "RESULT=%ERRORLEVEL%"
+pause
+exit /b %RESULT%
+""").replace("@BUILD@", f"{VERSION}-{payload_id}")
+    (DIST / "PocketDock-Verify.cmd").write_bytes(verify.replace("\n", "\r\n").encode())
+    shutil.copyfile(ROOT / "windows/verify_windows.py", DIST / "verify_windows.py")
     names = [
+        "PocketDock-Verify.cmd", "verify_windows.py",
         "PocketDock-Setup.exe",
         "QuickStart-KO.pdf",
         "QuickStart-EN.pdf",

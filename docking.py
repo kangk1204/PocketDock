@@ -258,6 +258,11 @@ def dock_site(folder, req, row, geo, diameter, present, pdb, fixed_size=None):
 
 
 def finish(folder, manifest, **summary):
+    if "receptor_context" not in manifest and (folder / "structure.pdb").is_file():
+        from receptor_context import describe
+        manifest["receptor_context"] = describe(
+            (folder / "structure.pdb").read_text(), manifest["geometry"]["selection"],
+            manifest["pocket"], (folder / "poses.pdbqt").read_text())
     state(
         folder,
         "running",

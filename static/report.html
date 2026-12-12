@@ -32,7 +32,7 @@ th:nth-child(2) { width:94px }
 th:last-child { width:86px }
 th:nth-child(2),td:nth-child(2),th:last-child,td:last-child { white-space:nowrap }
 th:last-child,td:last-child { text-align:center }
-td button { background:transparent; padding:3px 0; border:0; text-align:left; width:100%; white-space:normal; overflow-wrap:anywhere }
+td button { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; background:transparent; padding:3px 0; border:0; text-align:left; width:100%; white-space:normal; overflow-wrap:anywhere }
 @container (max-width:320px) {
   th,td { padding-inline:4px }
   th:nth-child(2) { width:80px }

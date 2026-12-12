@@ -22,8 +22,6 @@ function showPocketReview(acc, pocket) {
       if (r.incomplete.length) lines.push("원자 구성 확인 · " + r.incomplete.join(", "));
       if (r.low.length) lines.push("점유율 50% 미만 · " + r.low.join(", "));
       lines.push(...r.gaps);
-      title.textContent = "구조와 포켓 · " + r.sid.toUpperCase() + " #" + pocket +
-        (lines.length ? " · 확인할 항목 " + lines.length + "개" : "");
       const list = document.createElement("dl");
       function metric(label, value) {
         const dt = document.createElement("dt"), dd = document.createElement("dd");
@@ -38,6 +36,18 @@ function showPocketReview(acc, pocket) {
       if (r.min_occupancy != null) metric("최저 점유율", Number((r.min_occupancy * 100).toFixed(1)) + "%");
       if (r.ca_mean != null) metric(r.kind === "AF2" ? "평균 pLDDT" : "평균 B 인자",
         r.ca_mean + (r.kind === "AF2" ? "" : " Å²") + " · Cα " + r.ca_count + "개");
+      const ctx = r.receptor_context;
+      if (ctx?.reference === "ambiguous") lines.push("기준 리간드 확인 필요");
+      if (ctx?.status === "preview") {
+        metric("수용체 준비", "기존 리간드와 물, 금속, 보조인자를 제외하고 계산합니다.");
+        const refs = ctx.components.filter(c => c.category === "reference");
+        if (refs.length) metric("기준 리간드", refs.map(c => c.name+" "+c.chain+" "+c.resi+c.icode).join(", "));
+      }
+      title.textContent = "원본 구조 확인 · " + r.sid.toUpperCase() + " #" + pocket +
+        (lines.length ? " · 확인할 항목 " + lines.length + "개" : "");
+      const preview = document.createElement("small");
+      preview.textContent = "5 Å 이내 · " + ReceptorContext.preview(ctx);
+      title.append(preview);
       panel.append(list);
       for (const line of lines) {
         const warning = document.createElement("p");

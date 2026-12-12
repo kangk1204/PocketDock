@@ -30,7 +30,7 @@ function modeInfo() {
   $("autoOutput").hidden = !automatic();
   $("modeNote").textContent =
     value === "auto"
-      ? "품질 기준을 통과한 구조를 비교하고 적합한 포즈를 자동 선택합니다."
+      ? "구조와 포켓을 비교한 뒤 대표 포즈를 고릅니다. 원래 결합한 성분은 결과에서 확인할 수 있습니다."
       : value === "all"
         ? "등록된 모든 후보를 순서대로 시도합니다. 후보가 많으면 오래 걸리며 실행 중 중단할 수 있습니다."
         : "직접 고른 구조와 포켓 한 곳에 도킹합니다.";
@@ -846,6 +846,24 @@ function drawSavedView(data) {
     ligand.setStyle({}, { stick: { color: "#ff69b0", radius: 0.3 } });
     focus = { model: 1 };
   }
+  const models = new Map();
+  const root = $("bestContext");
+  if (data.pose) ReceptorContext.mount(root, data.receptor_context, data.structure, (key, on, lines, color, zoom) => {
+    if (key === "pose") {
+      bestViewer.setStyle({model:1}, on ? {stick:{color, radius:0.3}} : {});
+    } else {
+      if (!models.has(key)) models.set(key, bestViewer.addModel(lines.join("\n")+"\nEND\n","pdb"));
+      const model = models.get(key);
+      model.setStyle({}, on ? {sphere:{color, radius:0.48}} : {});
+      if (zoom) {
+        const serial = zoom.map(line => Number(line.slice(6,11)));
+        bestViewer.zoomTo({model:model.getID(),serial});
+        bestViewer.zoom(0.55);
+      }
+    }
+    bestViewer.render();
+  });
+  else root.replaceChildren();
   bestViewer.resize();
   bestViewer.zoomTo(focus);
   bestViewer.zoom(0.55);
@@ -901,7 +919,7 @@ async function showRepresentative(id, stamp, record, job) {
         "note",
       ),
     );
-    if (q.removed_overlap)
+    if (q.removed_overlap && !info.receptor_context)
       body.append(el("p", "대표 포즈와 위치가 겹치는 제거 성분 · " + q.removed_overlap, "note"));
   }
   void showInteractions(body, id, stamp, info.interactions);

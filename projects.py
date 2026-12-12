@@ -61,8 +61,14 @@ def workbench(folder: Path):
     if not isinstance(req, dict) or not isinstance(req.get("accession"), str):
         raise ValueError("워크벤치 표적 정보를 읽을 수 없습니다.")
     site = state.get("winner") or {}
-    if req.get("pocket") and (folder / "result.json").is_file():
-        site = json.loads((folder / "result.json").read_text())["pocket"]
+    review = False
+    if (folder / "result.json").is_file():
+        info = json.loads((folder / "result.json").read_text())
+        if not isinstance(info, dict):
+            raise ValueError("저장된 결과 형식을 확인하세요.")
+        context = info.get("receptor_context")
+        review = isinstance(context, dict) and bool(context.get("review"))
+        site = info["pocket"]
         if not isinstance(site, dict):
             raise ValueError("저장된 포켓 정보를 읽을 수 없습니다.")
     submitted = state.get("submitted_at")
@@ -70,7 +76,7 @@ def workbench(folder: Path):
         submitted = (folder / "request.json").stat().st_mtime
     if not isinstance(site, dict):
         raise ValueError("저장된 포켓 정보를 읽을 수 없습니다.")
-    return dict(kind="workbench", ligand_label=ligand_label(req), id=folder.name, name=req["accession"], acc=req["accession"],
+    return dict(kind="workbench", context_review=int(review), ligand_label=ligand_label(req), id=folder.name, name=req["accession"], acc=req["accession"],
                 mode=req.get("mode", "manual"), status=state["status"], date=1000 * library_runs.timestamp(submitted), sid=site.get("sid") or "—",
                 pocket=req.get("pocket") or site.get("id"), version=None)
 
@@ -124,7 +130,16 @@ def records(summary: bool = False):
     if summary:
         # Direct links do not need private notes or a report file check per job.
         return result
-    from analysis_reports import status as report_status
+    from analysis_reports import destination, status as report_status
+    with library_runs.database() as db:
+        counts = dict(db.execute("""
+            SELECT job, count(*) FROM outcomes
+            WHERE status='accepted' AND CASE WHEN json_valid(metrics)
+                THEN json_extract(metrics,'$.context_review') END = 1 GROUP BY job
+        """))
+    for item in items:
+        if item["kind"] == "library":
+            item["context_review"] = counts.get(item["id"], 0)
     with closing(connect()) as db:
         notes = {}
         for k, j, note in db.execute("SELECT * FROM notes"):
@@ -135,6 +150,7 @@ def records(summary: bool = False):
     for item in items:
         if item["status"] == "complete" and not item.get("archive"):
             item["report"] = report_status(item["kind"], item["id"])
+            item["original_report"] = destination(item["kind"], item["id"], original=True).is_file()
         item.update(Note().model_dump())
         item.update(notes.get((item["kind"], item["id"]), {}))
     return result

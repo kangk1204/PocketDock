@@ -35,6 +35,7 @@ def report_data(run, rows):
         site = metrics.pop("representative", None)
         views = []
         item = {**row, "svg": structure_svg(row["input_smiles"]), "metrics": metrics, "views": views}
+        item.pop("receptor_context", None)
         items.append(item)
         if row["status"] != "accepted":
             continue
@@ -80,6 +81,8 @@ def report_data(run, rows):
                     }
                 view["site"] = site_id
                 view["sdf"] = runs.checked_pose(metrics if winner else {}, source, poses[cid] if winner else source["pose"], cid, pocket)
+                view["receptor_context"] = row.get("receptor_context") if winner else runs.pose_context(
+                    proteins[key], source["selection"], source["pose"], {}, source, site)
             except (OSError, KeyError, ValueError, TypeError, AttributeError):
                 view["error"] = "저장된 좌표 또는 원자 매핑을 확인할 수 없습니다."
     return {
@@ -112,10 +115,10 @@ def standalone(filename, payload, sources):
         separators=(",", ":"),
     ).replace("<", r"\u003c")
     template = (STATIC / filename).read_text().replace(
-        "</style>", (STATIC / "pose.css").read_text() + "\n</style>", 1
+        "</style>", (STATIC / "pose.css").read_text() + (STATIC / "receptor-context.css").read_text() + "\n</style>", 1
     )
     scripts = [
-        VENDOR / "molstar.js",
+        VENDOR / "molstar.js", STATIC / "receptor-context.js",
         *(STATIC / name for name in sources),
     ]
     tags = []
@@ -147,7 +150,7 @@ def export_results(run, extension):
             run["request"] = json.dumps(request)
         except (OSError, ValueError):
             pass
-    rows = runs.result_rows(run["id"])
+    rows = runs.result_rows(run["id"], annotate=True)
     panel = sorted((row["cid"], row["input_smiles"]) for row in rows)
     run["panel_hash"] = hashlib.sha256(json.dumps(panel, separators=(",", ":")).encode()).hexdigest()
     target = request["accession"]

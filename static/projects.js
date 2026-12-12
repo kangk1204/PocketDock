@@ -117,7 +117,8 @@ function showStatus(r, card) {
   card.querySelector("strong").textContent = target(r);
   card.querySelector(".project").textContent = project(r);
   card.querySelector(".ligand").textContent = inputLabel(r);
-  card.querySelector(".meta").textContent = info(r);
+  card.querySelector(".meta").textContent = info(r) + (r.context_review ?
+    " · 원본 구조 확인 권장" + (r.kind === "library" ? " "+r.context_review+"종" : "") : "");
   const link = card.querySelector(".note-head a");
   const active = ["running", "queued"].includes(state);
   link.textContent = r.archive ? "이전 기록 보기" : active ? "진행 상황 보기" :
@@ -199,7 +200,7 @@ async function refreshRecords() {
       // must still be rejected if another tab saved a different note.
       const editing = dirty.has(row.card.querySelector("form")) || row.card.querySelector("details").open;
       if (!editing && (item.revision > row.r.revision || item.note_unavailable !== row.r.note_unavailable)) return {r:item};
-      for (const field of ["status","sid","pocket","report","processed","gene"]) row.r[field] = item[field];
+      for (const field of ["status","sid","pocket","report","processed","gene","context_review","original_report"]) row.r[field] = item[field];
       showStatus(row.r,row.card);
       return row;
     });
@@ -258,20 +259,26 @@ function addActions(container, record) {
     link.textContent = "Excel + 3D 보고서 ZIP ↓";
     container.prepend(link);
   }
+  if (record.original_report) {
+    const old = document.createElement("a");
+    old.href = "/api/" + path + "?original=true";
+    old.textContent = "이전 보고서 ↓";
+    container.append(old);
+  }
   if (record.report === "ready") download();
   else if (record.report === "writing") {
     const saving = document.createElement("span");
     saving.textContent = "보고서 저장 중…";
     container.append(saving);
   } else if (record.report) {
-    action(container, record.report === "failed" ? "보고서 다시 만들기" : "보고서 만들기", async button => {
+    action(container, record.report === "failed" ? "보고서 다시 만들기" : record.original_report ? "구조 검토 보고서 만들기" : "보고서 만들기", async button => {
       button.textContent = "저장 중…";
       try {
         const data = await request(path, {});
         if (data.status === "ready") {
           record.report = container.dataset.state = "ready";
           button.remove();
-          if (!container.querySelector("a")) download();
+          download();
         } else await refreshRecords();
       } catch (e) { button.textContent = "보고서 다시 만들기"; throw e; }
     });

@@ -18,7 +18,7 @@ import library_api
 import library_report
 import projects
 from docking import JOBS
-from library_excel import append_row
+from library_excel import append_row, review_rows, review_sheet
 from runtime_paths import DATA, VERSION
 
 REPORTS = DATA / "exports" / "reports"
@@ -28,8 +28,10 @@ writing = set()
 log = logging.getLogger(__name__)
 
 
-def destination(kind, job):
-    return REPORTS / f"PocketDock-{kind}-{UUID(job).hex}.zip"
+def destination(kind, job, *, original=False):
+    # Keep old downloads available when a user requests an annotated copy.
+    variant = "" if original else "review1-"
+    return REPORTS / f"PocketDock-{kind}-{variant}{UUID(job).hex}.zip"
 
 
 def status(kind, job):
@@ -90,9 +92,13 @@ def workbench_bundle(job, view):
     append_row(scores, ["포즈 번호", "Vina (kcal/mol)"])
     for i, energy in enumerate(info["energies"], start=1):
         append_row(scores, [i, energy])
-    for ws in (sheet, scores):
+    review = review_sheet(book)
+    review_rows(review, projects.ligand_label(req), job, site["sid"], site["id"], view.get("receptor_context"))
+    review.auto_filter.ref = review.dimensions
+    for ws in (sheet, scores, review):
         ws.column_dimensions["A"].width = 32
-        ws.column_dimensions["B"].width = 76
+        if ws is not review:
+            ws.column_dimensions["B"].width = 76
         ws.freeze_panes = "A2"
         for cell in ws[1]:
             cell.fill = PatternFill("solid", fgColor="116558")
@@ -218,8 +224,10 @@ def register(app, service, saved_view):
         return {"status": status(kind, job.hex)}
 
     @router.get("/{kind}/{job}")
-    def download(kind: Kind, job: UUID):
-        path = destination(kind, job.hex)
+    def download(kind: Kind, job: UUID, original: bool = False):
+        path = destination(kind, job.hex, original=original)
+        if not path.is_file() and not original:
+            path = destination(kind, job.hex, original=True)
         if not path.is_file():
             raise HTTPException(404, "보고서를 먼저 만들어 주세요.")
         return FileResponse(path, filename=path.name, media_type="application/zip")

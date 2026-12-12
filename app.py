@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from rdkit import Chem
+from receptor_context import describe
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 import analysis_reports
@@ -557,6 +558,8 @@ def saved_view(job: uuid.UUID):
         raise HTTPException(409, "저장한 구조와 실행 조건이 일치하지 않습니다.")
     return {"job": job.hex, "accession": req["accession"], "sid": site["sid"],
             "pocket_id": site["id"], "structure": protein, "selection": info["geometry"]["selection"],
+            "receptor_context": describe(protein, info["geometry"]["selection"], site, pose)
+            if info.get("pose_sha256") else describe(None, None, site),
             "vina": info.get("vina"), "pose_sdf": first_pose_sdf(pose)}
 
 
@@ -574,15 +577,20 @@ def candidate_view(job: uuid.UUID, pocket: int):
             req = json.loads(job_file(job, "request.json").read_text())
             view = read_candidate(saved.parents[1], req["accession"], entry)
             view["pose_sdf"] = first_pose_sdf(view["pose"])
+            view["receptor_context"] = describe(
+                view["structure"] if entry.get("view_sha256") else None,
+                view["selection"], entry, view["pose"])
         except (ValueError, KeyError, TypeError, OSError) as exc:
             raise HTTPException(409, "후보 포즈와 실행 기록을 확인할 수 없습니다.") from exc
         return view
     info = json.loads(job_file(job, "result.json").read_text())
     if pocket == data["winner"]["id"]:
+        verified = saved_view(job)
         pose = job_file(job, "poses.pdbqt").read_text().split("ENDMDL", 1)[0]
         return {
             "pocket_id": pocket,
-            "structure": job_file(job, "structure.pdb").read_text(),
+            "structure": verified["structure"],
+            "receptor_context": verified["receptor_context"],
             "selection": info["geometry"]["selection"],
             "vina": info.get("vina"),
             "pose": pose,

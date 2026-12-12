@@ -724,7 +724,7 @@ def register(app, queue, slots, worker=runs.run):
 
     @router.get("/runs/{job}/view/{cid}")
     def view(job: uuid.UUID, cid: str, pocket: int | None = Query(default=None, gt=0)):
-        require(job)
+        run = require(job)
         try:
             views = runs.views_path(runs.RUNS / job.hex, cid)
         except ValueError as exc:
@@ -740,6 +740,10 @@ def register(app, queue, slots, worker=runs.run):
         try:
             metrics = json.loads(r["metrics"] or "{}")
             site = metrics.get("representative")
+            meta = site or json.loads((directory / "site.json").read_text())
+            configured = json.loads(run["request"]).get("pocket")
+            if not site and meta.get("pocket", {}).get("id", configured) != configured:
+                raise ValueError("선택한 포켓이 저장 기록과 다릅니다.")
             pose = r["pose"]
             if pocket is not None and (not site or pocket != site["pocket"]):
                 if not site or not any(c["id"] == pocket for c in site.get("candidates", [])):
@@ -748,13 +752,13 @@ def register(app, queue, slots, worker=runs.run):
                 pose = site["pose"]
                 metrics = {}
             protein = runs.saved_protein(directory, site)
-            selection = site["selection"] if site else json.loads(
-                (directory / "site.json").read_text()
-            )["geometry"]["selection"]
+            selection = (site or meta["geometry"])["selection"]
             sdf = runs.checked_pose(metrics, site, pose, cid, pocket if pocket is not None else (site or {}).get("pocket"))
+            context = runs.pose_context(protein, selection, pose, metrics, site, meta)
         except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
             raise HTTPException(409, "저장된 수용체 또는 포즈를 검증할 수 없습니다.") from exc
-        return {"protein": protein, "selection": selection, "pose": pose, "pose_sdf": sdf}
+        return {"protein": protein, "selection": selection, "pose": pose, "pose_sdf": sdf,
+                "receptor_context": context}
 
     app.include_router(router)
     return dispatch, create, recommended

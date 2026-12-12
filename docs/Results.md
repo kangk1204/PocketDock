@@ -20,6 +20,14 @@ To save the compound list before a run, open **라이브러리 → 화합물 목
 
 The table keeps the score for the representative pose. When you change **구조 · 포켓** in the viewer, the 3D model and its measurements change together.
 
+## Compare with the original structure
+
+Expand **원본 구조 확인** after choosing a pocket. In the results, use **원본 구조 검토** to show the original ligand, nearby water or other components. Select a component under **성분별 거리 보기** to zoom in. The spheres show deposited heavy atoms. Distances refer to the closest pair of heavy atoms between the component and the selected pose.
+
+The view covers components within 5 Å of the pocket and any others overlapping the pose within 1.8 Å. The comparison uses the first model, blank or A alternate locations and occupancy ≥ 0.5. A tied reference assignment is flagged for review. A nearby organic component may be an additive. The annotation does not change scores or establish competition. Missing evidence is marked **미평가** (unassessed).
+
+The **구조 검토** Excel sheet describes representative poses. The viewer follows the selected comparison pocket. In Research notes, **구조 검토 보고서 만들기** saves a separate annotated copy of an older report when the source files are available.
+
 ## What the numbers mean
 
 - **Vina (kcal/mol)** estimates how favorable a pose is. Compare scores only within the same protein structure and pocket under the same settings. A lower score is more favorable in the model. Experimental binding and activity require separate measurements.

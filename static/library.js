@@ -579,6 +579,7 @@ async function lookupTarget(level, recommendation) {
         if (v !== targetRev) return;
         $("pockets").replaceChildren(opt(chosen.pocket, smartSiteName(chosen)));
         setText("smartTitle", smartSiteName(chosen));
+        showPocketReview(acc, chosen.pocket);
         setText("smartEvidence", smartEvidence({...chosen, excluded: {}}));
         const reasons = Object.entries(chosen.excluded || {});
         $("smartReasons").replaceChildren(...reasons.map(([k, n]) => node("li", k + " · " + n + "건")));
@@ -819,6 +820,7 @@ async function results() {
   for (const r of v.items) {
     const tr = tbody.insertRow();
     const b = node("button", r.name);
+    b.title = r.name;
     b.type = "button";
     b.className = "textbtn";
     b.dataset.cid = r.cid;
@@ -1362,7 +1364,7 @@ $("siteMode").onchange = () => {
   $("singleSiteControls").hidden = mode !== "single";
   $("smartSite").hidden = mode !== "smart";
   setText("siteModeNote", {
-    auto: "화합물마다 품질을 통과한 후보를 최대 3개까지 비교해 대표 포즈를 선택합니다.",
+    auto: "화합물별로 최대 3개 후보를 비교합니다. 원래 결합한 성분은 포켓 선정 후 결과에서 확인할 수 있습니다.",
     single: "모든 화합물을 같은 수용체와 포켓에서 도킹합니다.",
     smart: "최대 48개 후보를 검사하고 통과한 최대 6개를 비교합니다. 관찰된 결합 부위와 실험 구조를 우선해 패널 전체에 포켓 하나를 사용합니다.",
   }[mode]);

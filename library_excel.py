@@ -14,6 +14,7 @@ from openpyxl.utils import get_column_letter
 from library_catalog import CATEGORIES, PROFILES
 from library_search import reportable_replay
 from runtime_paths import VERSION
+from receptor_context import columns as context_columns
 
 METRICS = {
     "pose_rmsd_median_A": "포즈 간 RMSD 중앙값 (Å)",
@@ -132,11 +133,32 @@ def replay_summary(run):
             f'{len(scores)}회 평균 {sum(scores)/len(scores):.1%} 회수 · 실험 활성 예측 정확도와는 다른 지표입니다.')
 
 
+def review_sheet(book):
+    sheet = book.create_sheet("구조 검토")
+    append_row(sheet, ["화합물", "화합물 ID", "구조", "포켓 ID", "대표 포즈 검토", "구분",
+                       "성분", "체인", "잔기 번호", "삽입 코드", "포켓 거리 (Å)", "포즈 거리 (Å)", "겹침 (≤1.8 Å)"])
+    sheet.freeze_panes = "C2"
+    for i, width in enumerate([32, 31, 14, 14, 50, 22, 12, 12, 12, 12, 17, 17, 18], 1):
+        sheet.column_dimensions[get_column_letter(i)].width = width
+    return sheet
+
+
+def review_rows(sheet, name, cid, sid, pocket, ctx):
+    ctx = ctx or {}
+    base = [name, cid, sid, pocket, ctx.get("summary", "미평가")]
+    if not ctx.get("components"):
+        append_row(sheet, base)
+    for c in ctx.get("components", []):
+        append_row(sheet, [*base, c["label"], c["name"], c["chain"], c["resi"], c["icode"],
+                           c["pocket_A"], c["distance_A"], "예" if c["overlap"] else "아니요"])
+
+
 def result_workbook(run, rows):
     req = json.loads(run["request"])
     book = Workbook()
     results = book.active
     results.title = "화합물별 결과"
+    review = review_sheet(book)
     headers = [
         "화합물",
         "대표 구조",
@@ -176,6 +198,7 @@ def result_workbook(run, rows):
         "도킹 입력 SMILES", "대표 포즈 InChIKey", "대표 포즈 SMILES",
         "구조 검토 등급", "등급 내 순위", "확인 사항", "PAINS 간섭 경고", "수용해도 원본별 기록", "공급사 수용해도 출처 버전", "동일 포켓 순위", "제품 검토", "포즈 보관 범위",
         "입력 중원자 수", "Vina LE", "동일 포켓 비교 수", "동일 포켓 평균", "동일 포켓 표준편차", "동일 포켓 상대 점수", "표준 필터 제외 사유",
+        "대표 포즈 검토", "기준 리간드", "겹침 성분",
     ]
     append_row(results, headers)
     comparisons = book.create_sheet("구조·포켓 비교")
@@ -204,6 +227,8 @@ def result_workbook(run, rows):
         metrics = json.loads(r["metrics"] or "{}") or {}
         site = (metrics.get("representative") or {}) if r["status"] == "accepted" else {}
         structure = (r["result_structure"] or "").upper() or None
+        if r["status"] == "accepted":
+            review_rows(review, r["name"], r["cid"], structure, r["result_pocket"], r.get("receptor_context"))
         for rank, c in enumerate(site.get("candidates", []), 1):
             append_row(
                 comparisons,
@@ -286,9 +311,10 @@ def result_workbook(run, rows):
                            for o in offer.get("observations", [])) or "이전 릴리스 · 개별 원문 미보관",
                 r["water_version"], r["pocket_rank"], "구매 보류" if offer["review"] else "표준화 구조 일치", r["view_note"],
                 r["heavy_atoms"], r["vina_le"], r["site_n"], r["site_mean"], r["site_sd"], r["site_z"],
-                " / ".join(r["standard_exclusions"]),
+                " / ".join(r["standard_exclusions"]), *context_columns(r.get("receptor_context")),
             ],
         )
+    review.auto_filter.ref = review.dimensions
     comparisons.auto_filter.ref = comparisons.dimensions
     results.freeze_panes = "C2"
     results.auto_filter.ref = results.dimensions

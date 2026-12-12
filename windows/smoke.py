@@ -14,6 +14,7 @@ def check(root):
         os.environ["POCKETDOCK_DATA"] = data
         import app
         import catalog
+        import receptor_context
         import evaluation_worker
         from execution_settings import Preferences
         import screening
@@ -21,10 +22,10 @@ def check(root):
 
         if Preferences().threads(8) != 4:
             raise RuntimeError("Unexpected CPU default")
-        for asset in ("settings.js", "evaluation-queue.js", "workbench-report.html", "workbench-report.js"):
+        for asset in ("receptor-context.js", "receptor-context.css", "settings.js", "evaluation-queue.js", "workbench-report.html", "workbench-report.js"):
             if not (root / "static" / asset).is_file():
                 raise RuntimeError(f"Missing {asset}")
-        for module in (app, evaluation_worker, catalog, screening, structures):
+        for module in (app, receptor_context, evaluation_worker, catalog, screening, structures):
             if Path(module.__file__).resolve().parent != root:
                 raise RuntimeError(f"Unexpected module path: {module.__file__}")
         path = Path(data).resolve() / "cache" / "4nr8.cif"

@@ -7,7 +7,8 @@ from statistics import mean
 import gemmi
 
 from quality import HEAVY_COUNTS, active_atoms, metadata
-from structures import TOKEN, model
+from structures import TOKEN, model, site_geometry
+from receptor_context import describe
 
 
 def summarize(resmap, targets, tokens, accession, predicted):
@@ -72,7 +73,9 @@ def review(row, accession):
     resmap, targets, *_ = model(kind, sid)
     predicted = kind == "AF2"
     stats, _ = metadata(kind, sid) if not predicted else ({}, set())
+    geometry, pdb = site_geometry(row, accession)
     return dict(
+        receptor_context=describe(pdb, geometry["selection"], row),
         sid=sid,
         kind=kind,
         pocket=row["id"],
