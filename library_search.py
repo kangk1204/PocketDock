@@ -6,6 +6,7 @@ from collections import defaultdict
 from statistics import fmean, pstdev
 
 POLICY = "hierarchy-4"
+SEEDS = (42, 53, 71, 101, 139)
 MIN_VALID_FRACTION = 0.8
 
 
@@ -112,7 +113,7 @@ def replay(members, results, seconds=None):
     byid = {r["id"]: r for r in members}
     skeletons = {byid[k]["scaffold"] for k in hits}
     scores = []
-    for seed in [42, 53, 71, 101, 139]:
+    for seed in SEEDS:
         policy = hierarchy_plan(members, budget, seed)
         taken = []
         val = None
