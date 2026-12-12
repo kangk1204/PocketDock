@@ -1338,8 +1338,23 @@ $("launch").onclick = async () => {
   } catch {
     /* Ignore incomplete browser history. */
   }
+  const linkId = new URLSearchParams(location.search).get("run");
+  let linked;
+  if (!pending && linkId) {
+    try {
+      const data = await api("/api/projects");
+      linked = data.items.find(r => r.kind === "workbench" && r.id === linkId);
+      if (!linked) throw Error();
+      const {id, name, acc, mode, sid, date, pocket, status} = linked;
+      records = [{id, name, acc, mode, sid, date, pocket, status}, ...records.filter(r=>r.id!==id)];
+      save();
+    } catch {
+      $("message").textContent = "요청한 실행 기록을 찾지 못했습니다.";
+      return;
+    }
+  }
   const recent =
-    pending?.record ||
+    pending?.record || linked ||
     records.find((r) => ["running", "queued"].includes(r.status)) ||
     records[0];
   if (recent && (pending || ["running", "queued"].includes(recent.status))) {

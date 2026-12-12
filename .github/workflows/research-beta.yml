@@ -49,6 +49,11 @@ jobs:
           if (Test-Path "$($homeDir.FullName)/data") { throw 'Unexpected embedded data' }
           & "$($homeDir.FullName)/.venv/Scripts/python.exe" -c "import sys;sys.path.insert(0,sys.argv[1]);import app;print(app.VERSION)" $homeDir.FullName
           if ($LASTEXITCODE) { throw 'Installed app import failed' }
+          $cmd = Join-Path $homeDir.FullName 'PocketDock.cmd'
+          & $cmd --backup "$dest/백업.zip"
+          if ($LASTEXITCODE) { throw 'Backup failed' }
+          & $cmd --restore "$dest/백업.zip" "$dest/복원 결과"
+          if ($LASTEXITCODE -or (Get-Content "$dest/복원 결과/previous.txt") -ne 'preserve') { throw 'Restore failed' }
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:

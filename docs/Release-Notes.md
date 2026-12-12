@@ -38,3 +38,16 @@ Unsigned Windows x64 self-extracting test build. Windows runtime verification is
 표에서 화합물을 선택한 뒤 **리간드 중심**과 **전체 구조**로 위치를 비교하세요. 단백질과 잔기를 개별적으로 숨기거나 **표면**에서 선택한 포켓 잔기의 윤곽을 볼 수 있습니다. **크게 보기**는 Esc로 닫습니다.
 
 포켓 아래 숫자는 각 잔기와 리간드 사이에서 가장 가까운 두 중원자의 거리입니다. 5 Å 안에 있는 잔기를 최대 6개까지 표시합니다. 거리를 누르면 해당 위치를 확대합니다. 거리만으로 수소 결합이나 결합력을 판단할 수 없습니다.
+
+## RC6에서 실행 기록 관리하기
+
+**프로젝트**에서 실행을 찾고 **연구 노트**를 펼치세요. 프로젝트 이름과 메모를 입력하고 저장하세요. **연구 노트 저장**은 화면에 표시된 기록의 메모를 텍스트로 내보냅니다.
+
+전체 데이터를 백업하려면 PocketDock 서버를 종료하고 설치 폴더에서 PowerShell을 여세요. 아래 첫 줄은 사용자 폴더에 ZIP을 만듭니다. 두 번째 줄은 복원할 때만 실행하세요.
+
+```powershell
+.\PocketDock.cmd --backup "$HOME\PocketDock.zip"
+.\PocketDock.cmd --restore "$HOME\PocketDock.zip" "$HOME\PocketDock-restored"
+```
+
+직접 만든 백업만 사용하세요. 복원할 폴더는 새 이름을 지정하세요. 파일 무결성과 SQLite 검사가 끝나면 복원본이 생깁니다. 앱은 계속 기존 데이터를 사용합니다. 복원본을 사용하려면 서버가 종료된 상태에서 `%LOCALAPPDATA%\PocketDock\data`를 다른 이름으로 보관하고 복원 폴더를 그 자리에 `data`로 옮기세요. ZIP에 연구 자료와 메모가 포함되므로 비공개로 보관하세요.

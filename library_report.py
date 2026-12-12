@@ -10,7 +10,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 import library_runs as runs
 from catalog import ROOT
 from library_catalog import CATEGORIES, PROFILES, structure_svg
-from library_excel import STATES, result_workbook
+from library_excel import STATES, result_workbook, replay_summary
 from runtime_paths import VERSION
 
 STATIC = ROOT / "static"
@@ -88,6 +88,7 @@ def report_data(run, rows):
         "sites": sites,
         "states": STATES,
         "report_version": VERSION,
+        "replay": replay_summary(run),
         "job": run["id"],
         "context": run.get("context"),
         "panel_hash": run.get("panel_hash"),

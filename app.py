@@ -21,6 +21,7 @@ from rdkit import Chem
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from screening import read_candidate
+import projects
 import library_api
 import library_runs
 from catalog import DB, ROOT, connect
@@ -460,6 +461,12 @@ def download(
     return FileResponse(job_file(job, filename), filename=filename)
 
 
+@app.get("/projects")
+def project_page():
+    return FileResponse(ROOT / "static/projects.html")
+
+
+app.include_router(projects.router)
 library_api.register(app, queue, slots)
 
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")

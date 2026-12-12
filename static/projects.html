@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>프로젝트 · PocketDock</title>
+<link rel="stylesheet" href="/static/style.css">
+<style>
+main{max-width:1050px} .filters,.note-head{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:16px 0}
+.filters input[type=search]{flex:2;min-width:190px}.filters select{flex:1;min-width:150px}
+.filters label{display:flex;align-items:center;gap:6px} input[type=checkbox]{width:18px;height:18px}
+article{margin:14px 0;overflow-wrap:anywhere} .note-head{margin:0 0 10px}.note-head strong{font-size:18px}
+.note-head a{margin-left:auto}summary{cursor:pointer;color:#08695f;font-weight:600}
+form label{display:block;margin:12px 0}textarea{width:100%;min-height:106px}output{margin-left:10px}
+#notice{color:#7d421b}#items{margin:16px 0}button{cursor:pointer}
+</style>
+<header><div class="navwrap"><a class="brand" href="/">⬡ PocketDock</a><nav><a class="tab" href="/">워크벤치</a><a class="tab" href="/library">라이브러리</a><a class="tab current" href="/projects">프로젝트</a></nav></div></header>
+<main><h1>프로젝트</h1>
+<p>같은 프로젝트 이름을 입력하면 여러 실행을 모아 볼 수 있어요. 메모는 이 컴퓨터에만 저장됩니다.</p>
+<div class="filters"><input type="search" id="search" aria-label="실행 검색" placeholder="표적, 구조, 실행 ID, 메모 검색">
+<select id="group" aria-label="프로젝트 선택"></select>
+<label><input id="starred" type="checkbox">즐겨찾기</label>
+<button class="primary" id="export" disabled>연구 노트 저장 (.txt)</button></div>
+<p id="notice" role="status"></p><small id="count"></small><div id="items"></div>
+<template id="item"><article class="card">
+<div class="note-head"><strong></strong><a>결과 열기 →</a></div>
+<p class="note"></p>
+<details><summary>연구 노트</summary>
+<form><label>프로젝트 이름<input name="project" maxlength="100" list="names"></label>
+<label>실험 목적<input name="purpose" maxlength="300"></label>
+<label>메모<textarea name="memo" maxlength="5000"></textarea></label>
+<label><input type="checkbox" name="favorite"> 즐겨찾기</label>
+<button class="primary">저장</button><output role="status"></output></form></details>
+</article></template><datalist id="names"></datalist></main>
+<script src="/static/projects.js"></script></html>

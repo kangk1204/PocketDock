@@ -31,3 +31,13 @@ The table keeps the score for the representative pose. When you change **구조 
 **동일 포켓 상대 점수** shows how far the score falls below the group mean, in population standard deviations. A positive value means a lower Vina score. The group includes matching, accepted representative poses from the same run, structure and pocket before display filters. Check the group size. Identical scores or a single result leave this value blank. The value can change during a run.
 
 **표준 필터 제외 사유** lists the standard filters a compound in a loose panel would fail in the same library release. These annotations leave the original ranking unchanged.
+
+## Projects and 3D images
+
+Open **프로젝트** to search both workbench and library runs. Expand **연구 노트**, enter your project and notes, then press **저장**. The text export includes saved notes for the visible runs. Notes stay separate from the Excel and HTML reports.
+
+In the library viewer or offline HTML report, open **측정 · 시점 · 이미지 저장**. Use **거리 측정** and click two atom centers. The distance in Å comes from the displayed model. Save and restore a view within the same pose, or export a PNG up to 2,400 pixels on the long side.
+
+## Back up your data
+
+Stop the server. In the Windows installation folder, run `.\PocketDock.cmd --backup "$HOME\PocketDock.zip"` in PowerShell. To restore your own archive to a new folder, use `.\PocketDock.cmd --restore "$HOME\PocketDock.zip" "$HOME\PocketDock-restored"`. On macOS or Linux, replace `.\PocketDock.cmd` with `.venv/bin/python research_backup.py` and use forward slashes in paths. Keep backups private. Restoration leaves the active data folder unchanged.

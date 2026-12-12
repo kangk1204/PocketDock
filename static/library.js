@@ -666,7 +666,7 @@ async function pose(r, candidate, representative) {
   try {
     const v = await api("/runs/" + id + "/view/" + r.cid + (candidate ? "?pocket=" + candidate.id : ""), undefined, 20000);
     if (!current()) return;
-    await drawLibraryPose(v, r.name, current);
+    await drawLibraryPose({ ...v, pocket_id:pocket }, r.name, current);
     if (current()) posePlaceholder("");
   } catch (e) {
     if (current()) posePlaceholder("포즈를 표시할 수 없습니다. " + e.message);
@@ -902,7 +902,8 @@ function renderContext(p) {
     optionLabel("category", p.category) + " / " + optionLabel("profile", p.profile),
     optionLabel("strategy", p.strategy),
   ].join(" · ") : "";
-  setText("batchContext", context + (p?.version && version && p.version !== version ? " · 재개하면 처음 선택한 패널로 이어집니다." : ""));
+  setText("batchContext", context + (p?.version ? " · 실행 자료 " + p.version : "") +
+    (p?.version && version && p.version !== version ? " · 현재 자료 " + version : ""));
   setText("runTitle", context || "패널 도킹");
 }
 function panelFinalizing(s) {
@@ -1498,11 +1499,18 @@ $("libDockSetup").addEventListener("change", event => {
 });
 const pending = recall("pd.library.pending");
 const linkedRun = new URLSearchParams(location.search).get("run")?.replaceAll("-", "");
+const archived = new URLSearchParams(location.search).get("archive");
 const initialRun = /^[a-f0-9]{32}$/i.test(linkedRun || "") ? linkedRun : recall("pd.library.job");
 if (pending) submit(JSON.parse(pending));
-else if (initialRun) {
+else if (/^[a-f0-9]{32}$/i.test(archived || "")) {
+  loadArchive().then(() => {
+    showPane("archive");
+    $("oldRuns").value = archived;
+    $("oldRuns").dispatchEvent(new Event("change"));
+  }).catch(error);
+} else if (initialRun) {
   showPane("analysis");
-  selectRun(initialRun, initialRun === linkedRun);
+  selectRun(initialRun, initialRun === linkedRun && location.hash !== "#analysis");
 }
 if (location.hash === "#analysis") showPane("analysis");
 $("analysisTab").onclick = event => {

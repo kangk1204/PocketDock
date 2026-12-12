@@ -54,7 +54,168 @@ document.addEventListener("keydown", e => {
     expandButton.focus();
   }
 });
+const extra = document.createElement("details");
+extra.className = "pose-extra";
+const caption = document.createElement("summary");
+caption.textContent = "측정 · 시점 · 이미지 저장";
+const actions = document.createElement("div");
+actions.className = "pose-tools";
+const readout = document.createElement("p");
+readout.setAttribute("role","status");
+extra.append(caption, actions, readout);
+stage.after(extra);
+const overlay = document.createElement("canvas");
+overlay.className = "pose-overlay";
+overlay.setAttribute("aria-hidden","true");
+stage.insertBefore(overlay,hover);
+const pressed = button => button.getAttribute("aria-pressed") === "true";
+function toggle(text, handler) {
+  const b = control(actions, text, () => {
+    b.setAttribute("aria-pressed", !pressed(b));
+    handler(pressed(b));
+  });
+  b.setAttribute("aria-pressed","false");
+  return b;
+}
+const residueLabels = toggle("잔기 이름", drawAnnotations);
+const ruler = toggle("거리 측정", on => {
+  if (!scene) return;
+  scene.points = [];
+  readout.textContent = on ? "확대하고 원자 두 개를 차례로 클릭하세요." : "";
+  drawAnnotations();
+});
+const saveCamera = control(actions, "시점 저장", () => {
+  scene.camera = scene.plugin.canvas3d.camera.getSnapshot();
+  restoreCamera.disabled = false;
+  readout.textContent = "현재 포즈의 시점을 저장했습니다. 포즈를 바꾸면 초기화됩니다.";
+});
+const restoreCamera = control(actions, "시점 복원", () => {
+  if (scene?.camera) scene.plugin.canvas3d.camera.setState(scene.camera, 220);
+});
+const png = control(actions, "고해상도 PNG", exportPose);
+let imagePass;
+
+function measure(loci) {
+  if (!scene || !pressed(ruler)) return;
+  if (loci?.kind !== "element-loci" || !loci.elements.length) {
+    readout.textContent = "막대 대신 원자의 중심을 클릭하세요.";
+    return;
+  }
+  const loc = molstar.lib.structure.StructureElement.Loci.getFirstLocation(loci);
+  if (!loc || loc.unit.kind !== 0) return;
+  const { unit, element:i } = loc;
+  const { residue, atom } = atomInfo(unit,i);
+  const pos = unit.conformation;
+  const xyz = [pos.x(i),pos.y(i),pos.z(i)];
+  const label = (unit.model === scene.model ? "리간드" : residue) + " " + atom;
+  const points = scene.points;
+  if (points.length === 2) points.length = 0;
+  if (points[0]?.xyz.every((x,j)=>x===xyz[j])) {
+    readout.textContent = "다른 원자를 선택하세요.";
+    return;
+  }
+  points.push({xyz,label});
+  if (points.length === 1) readout.textContent = label + " 선택 · 두 번째 원자를 클릭하세요.";
+  else {
+    scene.distance = Math.hypot(...xyz.map((v,j)=>v-points[0].xyz[j])).toFixed(2)+" Å";
+    readout.textContent = points[0].label+" ↔ "+label+" · "+scene.distance;
+  }
+  drawAnnotations();
+}
+function annotate(canvas, camera) {
+  const ctx = canvas.getContext("2d");
+  const {width, height} = canvas;
+  const scale = Math.max(1, width/610);
+  const project = xyz => {
+    const p = camera.project([0,0,0,0],xyz);
+    return [p[0]*width/camera.viewport.width, height-p[1]*height/camera.viewport.height];
+  };
+  ctx.save();
+  ctx.font = "600 "+(12*scale)+"px system-ui";
+  ctx.textAlign = "center";
+  const boxes = [];
+  function tag(x,y,text,priority=false) {
+    const w = ctx.measureText(text).width/2+6*scale;
+    if (x<0 || x>width || y<0 || y>height) return;
+    x=Math.max(w,Math.min(width-w,x));
+    y=Math.max(12*scale,Math.min(height-12*scale,y));
+    if (!priority && boxes.some(([a,b,c])=>Math.abs(a-x)<w+c && Math.abs(b-y)<24*scale)) return;
+    boxes.push([x,y,w]);
+    ctx.fillStyle="#0b2539ed";
+    ctx.fillRect(x-w,y-11*scale,w*2,22*scale);
+    ctx.fillStyle=priority?"#ffee89":"#ffffff";
+    ctx.fillText(text,x,y+4*scale);
+  }
+  if(scene.points.length) {
+    const [a,b] = scene.points.map(p=>project(p.xyz));
+    ctx.strokeStyle="#ffed63";
+    ctx.lineWidth=2*scale;
+    for (const [x,y] of [a,b].filter(Boolean)) {
+      ctx.beginPath();ctx.arc(x,y,8*scale,0,Math.PI*2);ctx.stroke();
+    }
+    if (b) {
+      ctx.beginPath();ctx.setLineDash([4*scale,3*scale]);ctx.moveTo(...a);ctx.lineTo(...b);ctx.stroke();
+      tag((a[0]+b[0])/2,(a[1]+b[1])/2,scene.distance,true);
+    }
+  }
+  if (pressed(residueLabels) && pressed(layers.pocket))
+    for (const [label,atom] of scene.labels) tag(...project(atom.xyz),label);
+  ctx.restore();
+}
+function drawAnnotations() {
+  if (!scene) return;
+  const w = stage.clientWidth, h = stage.clientHeight;
+  if (!w || !h) return;
+  if (!pressed(residueLabels) && !scene.points.length) {
+    overlay.hidden = true;
+    return;
+  }
+  overlay.hidden = false;
+  const ratio = Math.min(2,window.devicePixelRatio);
+  overlay.width=w*ratio; overlay.height=h*ratio;
+  annotate(overlay,scene.plugin.canvas3d.camera);
+}
+function exportPose() {
+  const active=scene;
+  if (!active || png.disabled) return;
+  png.disabled=true;
+  readout.textContent="이미지 준비 중…";
+  poseDrawing=poseDrawing.then(async()=>{
+    if (active!==scene) return;
+    const canvas=active.plugin.canvas3d;
+    const aspect=stage.clientWidth/stage.clientHeight;
+    const options={postprocessing:canvas.props.postprocessing, multiSample:{...canvas.props.multiSample,mode:"off"}};
+    if (!imagePass) imagePass=canvas.getImagePass(options);
+    else imagePass.setProps(options);
+    const w=Math.round(2400*Math.min(1,aspect)),h=Math.round(2400*Math.min(1,1/aspect));
+    const pixels=await imagePass.getImageData({shouldUpdate:false},w,h);
+    if (scene!==active) return;
+    const out=document.createElement("canvas");
+    out.width=w;out.height=h;
+    out.getContext("2d").putImageData(pixels,0,0);
+    annotate(out,imagePass.camera || canvas.camera);
+    const blob=await new Promise(resolve=>out.toBlob(resolve));
+    if (!blob) throw Error("PNG");
+    if (scene!==active) return;
+    const a=document.createElement("a");
+    a.download="PocketDock-"+active.name.replace(/[^a-zA-Z0-9가-힣_-]/g,"_").slice(0,60)+"-"+active.key+".png";
+    a.href=URL.createObjectURL(blob);a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),1500);
+    readout.textContent=w+" × "+h+" PNG 저장을 요청했습니다.";
+  }).catch(error=>{
+    console.error(error);
+    if (scene===active) readout.textContent="이미지를 만들지 못했습니다. 화면을 줄이고 다시 시도하세요.";
+  }).finally(()=>{png.disabled=false;});
+}
+
 function setPoseVisible(visible) {
+  extra.hidden = !visible;
+  if (!visible) {
+    overlay.hidden = true;
+    ruler.setAttribute("aria-pressed",false);
+    readout.textContent="";
+    restoreCamera.disabled=true;
+  }
   refocus.hidden = tools.hidden = nearby.hidden = !visible;
   viewport.style.visibility = visible ? "visible" : "hidden";
   if (!visible) {
@@ -99,6 +260,7 @@ async function toggleLayer(key) {
   if (active !== scene || !active[key]) return;
   active.plugin.state.data.updateCellState(active[key].ref, { isHidden: !on });
   button.setAttribute("aria-pressed", on);
+  drawAnnotations();
 }
 
 function atomInfo(unit, index) {
@@ -173,6 +335,8 @@ async function createPosePlugin() {
         multiScale: { name: "off", params: {} }, color: 0x07121d, transparentThreshold: 0.4,
         blurDepthBias: 0.5, samples: 16, radius: 4, bias: 0.8, blurKernelSize: 11, resolutionScale: 0.5,
       } } }, });
+    plugin.canvas3d.didDraw.subscribe(drawAnnotations);
+    plugin.canvas3d.interaction.click.subscribe(({current})=>measure(current?.loci));
     plugin.behaviors.interaction.hover.subscribe(({ current }) => {
       hover.textContent = "";
       const loci = current?.loci;
@@ -224,7 +388,7 @@ function drawLibraryPose(view, name, current) {
     });
     const plugin = await posePluginPromise;
     if (!current()) return;
-    const next = { plugin, name };
+    const next = { plugin, name, key:view.pocket_id || "pose", points:[], labels:[] };
     await plugin.clear();
     const builder = plugin.builders.structure;
     let ligand;
@@ -253,6 +417,14 @@ function drawLibraryPose(view, name, current) {
     next.ligand = ligand.data.boundary.sphere;
     next.model = ligand.data.units[0].model;
     showNeighbors(next.site?.data, ligand.data);
+    if (next.site) {
+      const residues=new Map();
+      for (const point of heavyAtoms(next.site.data)) {
+        const {residue,atom}=atomInfo(point.unit,point.i);
+        if (atom==="CA" || !residues.has(residue)) residues.set(residue,point);
+      }
+      next.labels=[...residues];
+    }
     for (const [key,button] of Object.entries(layers)) {
       button.hidden = key === "surface" ? !next.site : !next[key];
       button.setAttribute("aria-pressed", !!next[key]);

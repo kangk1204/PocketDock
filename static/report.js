@@ -23,7 +23,7 @@
     Array.from(new Set(rows.map(r => r.property_version))).join(", ") + " · 실행 " + data.job +
     " · 계산 환경 " + (request.engine ? JSON.stringify(request.engine) : "미기록") +
     " · 패널 SHA-256 " + (data.panel_hash || "미기록") +
-    " · 입력 조건 SHA-256 " + (data.context || "미기록");
+    " · 입력 조건 SHA-256 " + (data.context || "미기록") + " · " + data.replay;
   const counts = { "패널": rows.length };
   for (const [code, label] of Object.entries(states)) {
     counts[label] = rows.filter(r => r.status === code).length;
@@ -76,7 +76,7 @@
     const current = () => token === revision;
     try {
       await drawLibraryPose({
-        protein: data.proteins[pocket.protein], selection: pocket.selection, pose_sdf: view.sdf,
+        pocket_id: view.id, protein: data.proteins[pocket.protein], selection: pocket.selection, pose_sdf: view.sdf,
       }, selection.name, current);
       if (current()) message("");
     } catch (error) {
@@ -114,8 +114,8 @@
     if (firstValid >= 0 && !r.views[get("sites").selectedIndex]?.sdf) get("sites").selectedIndex = firstValid;
     get("facts").replaceChildren();
     fact("상태 · 선택 경로", [states[r.status], r.stage, r.detail, r.view_note].filter(Boolean).join(" · "));
-    fact("계산한 물성", propertyText(r));
-    fact("독성 시험 기록", toxText(r));
+    fact("물성 예측·계산값", propertyText(r));
+    fact("독성 관련 기록", toxText(r));
     fact("입체구조 검토", stereoText(r), !!r.stereo.unassigned);
     for (const o of r.products) {
       fact(o.review ? "구매 보류 · 공급 구조 확인 필요" : "공급사 · 재고 기록",

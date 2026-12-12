@@ -79,7 +79,7 @@ def build():
             archive.write(ROOT / "windows/uv.exe", "tools/uv.exe")
         with zipfile.ZipFile(folder / "payload.zip") as check:
             assert check.testzip() is None
-            assert {"static/help.html", "static/pocket-review.js", "pocket_review.py"} <= set(check.namelist())
+            assert {"static/help.html", "static/pocket-review.js", "pocket_review.py", "static/projects.html", "static/projects.js", "projects.py", "research_backup.py"} <= set(check.namelist())
             assert not any(
                 name.startswith("data/") or name.endswith(".sqlite")
                 for name in check.namelist()

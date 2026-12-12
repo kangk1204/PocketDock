@@ -1,6 +1,6 @@
 # PocketDock
 
-[한국어로 보기](README.ko.md)
+[한국어로 보기](README.ko.md) · [Projects and 3D images](docs/Results.md#projects-and-3d-images)
 
 PocketDock runs on your computer and shows how a small molecule might fit into a human protein. Explore one compound in 3D or compare a panel of compounds. Export panel results to Excel and an interactive HTML report that opens offline.
 

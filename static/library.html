@@ -26,6 +26,7 @@
             >라이브러리</a
           ><a class="tab library-nav" href="/#history">실행 기록</a>
           <a href="/library#analysis" class="tab library-nav" id="analysisTab">결과 분석</a>
+          <a href="/projects" class="tab library-nav">프로젝트</a>
           <a href="/static/help.html" class="tab library-nav">도움말</a>
         </nav>
         <span class="engine">AutoDock Vina <b>1.2.7</b></span>
@@ -422,8 +423,8 @@
                   <div><dt>입력과 대표 포즈</dt><dd id="resultIdentity"></dd></div>
                   <div><dt data-help="표준화한 공급 구조의 InChIKey를 ChEMBL 36과 대조합니다. 키가 같아도 지정되지 않은 입체정보는 남습니다.">입체구조 검토</dt><dd id="resultStereo"></dd></div>
                   <div><dt>포즈 해석</dt><dd>같은 구조와 포켓에서 점수가 낮을수록 유리한 자세로 예측합니다. 실제 결합은 실험으로 확인하세요.</dd></div>
-                  <div><dt data-help="용해도는 물에 녹는 양의 예측치입니다. QED는 1에 가까울수록 약물과 물성이 비슷하고, SA는 1에 가까울수록 합성이 쉬운 편입니다.">계산한 물성</dt><dd id="resultProperties"></dd></div>
-                  <div><dt data-help="Ames는 돌연변이원성, 피부 감작성은 알레르기 반응, ClinTox는 임상 독성 실패 기록을 봅니다. 미평가는 연결된 시험 자료가 없다는 뜻입니다.">독성 시험 기록</dt><dd id="resultTox"></dd><dd class="note">미평가·미수록은 해당 구조에 연결된 자료가 없다는 뜻입니다.</dd></div>
+                  <div><dt data-help="용해도는 물에 녹는 양의 예측치입니다. QED는 1에 가까울수록 약물과 물성이 비슷하고, SA는 1에 가까울수록 합성이 쉬운 편입니다.">물성 예측·계산값</dt><dd id="resultProperties"></dd></div>
+                  <div><dt data-help="Ames는 돌연변이원성, 피부 감작성은 알레르기 반응, ClinTox는 임상 독성 실패 기록을 봅니다. 미평가는 연결된 시험 자료가 없다는 뜻입니다.">독성 관련 기록</dt><dd id="resultTox"></dd><dd class="note">미평가·미수록은 해당 구조에 연결된 자료가 없다는 뜻입니다.</dd></div>
                   <div><dt data-help="이 화합물을 조사한 탐색 단계와 품질 검사 결과입니다.">상태 · 선택 경로</dt><dd id="resultReason"></dd></div>
                   <div><dt data-help="재고 기록이 있는 제품의 공급사와 주문 번호입니다.">공급사 · 품번</dt><dd id="resultOffer"></dd></div>
                   <div><dt data-help="비슷한 분자 구조 및 2D 파마코포어 특징을 가진 화합물 집단입니다.">구조 · 파마코포어 군집</dt><dd id="resultGroup"></dd></div>

@@ -27,5 +27,5 @@ exit /b 0
 :failed
 echo 실행을 완료하지 못했습니다. 네트워크, 디스크 여유 공간 및 위 오류를 확인하고 다시 실행하세요.
 echo Check the network, disk space and the error above before retrying.
-if not "%~1"=="--check" pause
+if "%~1"=="" pause
 exit /b 1

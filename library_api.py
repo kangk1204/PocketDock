@@ -46,6 +46,11 @@ class Batch(BaseModel):
     group: int | None = Field(default=None, ge=0)
 
 
+@lru_cache(maxsize=128)
+def legacy(version):
+    return snapshot(version).get("procurement") != "individual-sku-v1"
+
+
 def catalogue(version, category, profile):
     try:
         require_skus(version)
@@ -334,10 +339,6 @@ def register(app, queue, slots):
                     db.execute("DELETE FROM runs WHERE id=?", (job,))
                 raise
         return {"id": job}
-
-    @lru_cache(maxsize=128)
-    def legacy(version):
-        return snapshot(version).get("procurement") != "individual-sku-v1"
 
     @router.get("/runs")
     def history(archive: bool = False):

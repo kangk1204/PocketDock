@@ -42,6 +42,17 @@ def append_row(sheet, values):
     sheet.append(cells)
 
 
+def replay_summary(run):
+    d = json.loads(run.get("validation") or "null")
+    if not d or not d.get("runs") or not d.get("top"):
+        return "이 실행의 회수율 자료 없음"
+    scores = [s.get("recall") for s in d["runs"]]
+    if any(v is None for v in scores):
+        return "회수율 산출 불가"
+    return (f'{d.get("policy") or "정책 미기록"} · 전수 결과 상위 {d["top"]}종 중 '
+            f'{len(scores)}회 평균 {sum(scores)/len(scores):.1%} 회수 · 실험 활성 예측 정확도와는 다른 지표입니다.')
+
+
 def result_workbook(run, rows):
     req = json.loads(run["request"])
     book = Workbook()
@@ -243,6 +254,7 @@ def result_workbook(run, rows):
         ("공통 포켓 ID", req.get("pocket")),
         ("라이브러리", CATEGORIES[req["category"]]),
         ("필터 강도", PROFILES[req["profile"]]),
+        ("탐색 재평가", replay_summary(run)),
         ("라이브러리 버전", req["version"]),
         (
             "추가 지표 출처",

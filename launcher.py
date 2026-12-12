@@ -84,12 +84,15 @@ def open_when_ready():
 def main():
     import msvcrt
 
+    snapshot = sys.argv[1:2] in (["--backup"], ["--restore"])
     DATA.mkdir(parents=True, exist_ok=True)
     with (DATA / "startup.lock").open("a+b") as lock:
         lock.seek(0)
         try:
             msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError:
+            if snapshot:
+                raise SystemExit("PocketDock을 종료한 후 다시 시도하세요.")
             if running():
                 webbrowser.open(URL)
                 return
@@ -102,6 +105,9 @@ def main():
                     webbrowser.open(URL)
                     return
                 raise SystemExit("8078 포트를 다른 프로그램이 사용 중입니다.")
+        if snapshot:
+            import research_backup
+            return research_backup.main(DATA)
         prepare()
         if "--check" in sys.argv:
             return
