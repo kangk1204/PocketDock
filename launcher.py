@@ -13,6 +13,8 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
+from runtime_paths import VERSION
+
 ROOT = Path(__file__).resolve().parent
 DATA = (
     Path(os.environ["POCKETDOCK_DATA"])
@@ -25,7 +27,12 @@ URL = "http://127.0.0.1:8078"
 def running():
     try:
         with urllib.request.urlopen(URL + "/api/health", timeout=2) as response:
-            return json.load(response).get("app") == "PocketDock"
+            health = json.load(response)
+            if health.get("app") != "PocketDock":
+                return False
+            if health.get("version") != VERSION:
+                raise SystemExit(f"다른 버전의 PocketDock이 실행 중입니다. 작업을 마치고 기존 서버를 종료한 뒤 {VERSION}을 다시 여세요.")
+            return True
     except (OSError, ValueError, AttributeError):
         return False
 
@@ -101,6 +108,8 @@ def main():
             try:
                 sock.bind(("127.0.0.1", 8078))
             except OSError:
+                if snapshot:
+                    raise SystemExit("8078 포트를 사용 중입니다. 서버를 종료한 후 다시 시도하세요.")
                 if running():
                     webbrowser.open(URL)
                     return

@@ -7,11 +7,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("POCKETDOCK_DATA", ROOT / "data")).resolve()
 VINA = ROOT / "tools" / ("vina.exe" if os.name == "nt" else "vina")
-VERSION = "0.3.0-rc.6"
+VERSION = "0.3.0-rc.7"
 
-if os.name == "nt":
-    import portalocker
-else:
+if os.name != "nt":
     import fcntl
 
 
@@ -20,6 +18,8 @@ def acquire(handle, *, shared=False, wait=True):
         flag = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
         fcntl.flock(handle, flag if wait else flag | fcntl.LOCK_NB)
         return
+    import portalocker
+
     flag = portalocker.LOCK_SH if shared else portalocker.LOCK_EX
     while True:
         try:

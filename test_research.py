@@ -58,6 +58,57 @@ class ResearchTest(unittest.TestCase):
             self.assertFalse(self.out.exists())
 
     def test_replay(self):
-        self.assertIn("자료 없음", replay_summary({}))
+        self.assertEqual(replay_summary({}), "")
         value = dict(top=25, runs=[dict(recall=0), dict(recall=0.5)])
+        from library_search import POLICY
+        value.update(policy=POLICY, panel=1, budget=1)
+        self.assertEqual(replay_summary(dict(validation=json.dumps(value))), "")
+        value.update(panel=500, budget=150)
         self.assertIn("25.0%", replay_summary(dict(validation=json.dumps(value))))
+
+    def test_ligand_labels_bind_to_full_input(self):
+        for fmt, prefix in [("smiles", "C" * 50), ("sdf", "sample\n")]:
+            first, second = [projects.ligand_label(dict(format=fmt, ligand=prefix + x)) for x in "AB"]
+            self.assertNotEqual(first, second)
+            self.assertNotIn("\n", first)
+            self.assertLess(len(first), 64)
+        self.assertEqual(projects.ligand_label({}), "리간드 미기록")
+
+    def test_clintox_frozen_panel_keeps_order_and_distinguishes_conflicts(self):
+        import library_catalog as catalog
+
+        def row(values):
+            return dict(tags=["drug"], tox={"clinical_failure": values},
+                        logS=-3, sa=2, ro5=0, group=1, scaffold="a")
+
+        rows = [row(v) for v in ([1, 0], [1], [0], [])]
+        flags = ["임상 독성 실패 기록"]
+        frozen = dict(order=[3, 2], excluded=[[0, flags], [1, flags]])
+        data = dict(rows=rows, filter_version=3, panels={"drug/standard": frozen})
+        with patch.object(catalog, "snapshot", return_value=data):
+            accepted, excluded, info = catalog.panel.__wrapped__("mock", "drug", "standard")
+        self.assertEqual(accepted, [rows[3], rows[2]])
+        self.assertEqual(info["reasons"], {"ClinTox 기록 상충": 1, "ClinTox 독성 표시": 1})
+        for r, reasons in excluded:
+            self.assertEqual(catalog.profile_reasons(r, "drug", "standard"), reasons)
+        self.assertEqual(flags, ["임상 독성 실패 기록"])
+
+    def test_archive_export_preserves_missing_score_and_literal_name(self):
+        from io import BytesIO
+        from openpyxl import load_workbook
+        from library_excel import archive_workbook
+
+        row = dict(cid="id", name="=test", energy=None, status="failed", stage="a", detail="b")
+        payload = archive_workbook("job", dict(version="old", accession="ACC"), [row])
+        sheet = load_workbook(BytesIO(payload)).active
+        self.assertEqual(sheet["E2"].data_type, "s")
+        self.assertIsNone(sheet["G2"].value)
+
+    def test_old_server_is_not_reused(self):
+        import launcher
+        from io import BytesIO
+
+        response = BytesIO(b'{"app":"PocketDock","version":"old"}')
+        with patch.object(launcher.urllib.request, "urlopen", return_value=response):
+            with self.assertRaisesRegex(SystemExit, "다른 버전"):
+                launcher.running()

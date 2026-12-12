@@ -107,6 +107,11 @@ def evidence():
     return labels
 
 
+def clinical_reason(row):
+    values = row["tox"].get("clinical_failure", [])
+    return "ClinTox 기록 상충" if 0 in values and 1 in values else "ClinTox 독성 표시"
+
+
 def profile_reasons(r, cat, level, filter_version=FILTER_VERSION):
     if filter_version < 3 and level == "loose":
         return []
@@ -126,7 +131,7 @@ def profile_reasons(r, cat, level, filter_version=FILTER_VERSION):
         elif strict and not values:
             reasons.append(endpoint + " 미평가")
     if filter_version >= 3 and 1 in r["tox"].get("clinical_failure", []):
-        reasons.append("임상 독성 실패 기록")
+        reasons.append(clinical_reason(r))
     return reasons
 
 
@@ -150,7 +155,7 @@ def filter_description(cat, level, filter_version):
         )
     )
     if filter_version >= 3:
-        rules.append("ClinTox 임상 독성 실패 기록 제외")
+        rules.append("ClinTox 독성 표시·상충 제외")
     return " · ".join(rules)
 
 
@@ -479,7 +484,14 @@ def panel(version, cat, profile):
     frozen = data.get("panels", {}).get(cat + "/" + profile)
     if frozen is not None:
         accepted = [data["rows"][i] for i in frozen["order"]]
-        excluded = [(data["rows"][i], why) for i, why in frozen["excluded"]]
+        # Update legacy wording only. Never recompute a frozen selection.
+        excluded = []
+        for i, flags in frozen["excluded"]:
+            row = data["rows"][i]
+            excluded.append((row, [
+                clinical_reason(row) if flag == "임상 독성 실패 기록" else flag
+                for flag in flags
+            ]))
     else:
         # Early SKU snapshots predate persisted membership.
         excluded = [

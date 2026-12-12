@@ -22,6 +22,7 @@ from library_catalog import (
     snapshot,
     structure_svg,
 )
+from library_excel import archive_workbook
 from library_report import export_results
 from library_sources import SOURCE, confirm
 from library_stereo import annotation
@@ -377,6 +378,16 @@ def register(app, queue, slots):
         return [dict(name=index[r["cid"]]["name"], **{k: r[k] for k in
                      ("cid", "status", "energy", "stage", "detail")})
                 for r in runs.done_rows(job.hex)]
+
+    @router.get("/runs/{job}/archive.xlsx")
+    def download_archive(job: uuid.UUID):
+        rows = archived(job)
+        req = json.loads(runs.getjob(job.hex)["request"])
+        return Response(
+            archive_workbook(job.hex, req, rows),
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f'attachment; filename="archive-{job.hex}.xlsx"'},
+        )
 
     @router.get("/runs/{job}")
     def load(job: uuid.UUID):

@@ -312,8 +312,18 @@ def legacy_pose_dispersion(folder, count, include_values=False):
 @app.get("/api/jobs/{job}")
 def status(job: uuid.UUID):
     data = json.loads(job_file(job, "state.json").read_text())
+    request_file = JOBS / job.hex / "request.json"
+    try:
+        request_data = json.loads(request_file.read_text())
+    except (OSError, ValueError):
+        request_data = {}
+    data["ligand_label"] = projects.ligand_label(request_data)
     if data["status"] in ("running", "queued"):
         data["cancel_requested"] = (JOBS / job.hex / "cancel").exists()
+    if data["status"] == "queued" and (library_runs.RUNS / "runs.sqlite").is_file():
+        with library_runs.database() as db:
+            if db.execute("SELECT 1 FROM runs WHERE status='running' LIMIT 1").fetchone():
+                data["step"] = "패널 도킹이 진행 중입니다. 패널 작업이 끝나면 순서대로 시작합니다."
     if data["status"] == "complete" and data.get("winner"):
         for row in data.get("top", []):
             if row["id"] == data["winner"]["id"] and "pose_rmsd_status" not in row:

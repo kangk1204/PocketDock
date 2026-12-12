@@ -40,4 +40,4 @@ In the library viewer or offline HTML report, open **측정 · 시점 · 이미�
 
 ## Back up your data
 
-Stop the server. In the Windows installation folder, run `.\PocketDock.cmd --backup "$HOME\PocketDock.zip"` in PowerShell. To restore your own archive to a new folder, use `.\PocketDock.cmd --restore "$HOME\PocketDock.zip" "$HOME\PocketDock-restored"`. On macOS or Linux, replace `.\PocketDock.cmd` with `.venv/bin/python research_backup.py` and use forward slashes in paths. Keep backups private. Restoration leaves the active data folder unchanged.
+Stop the server. In the Windows installation folder, run `.\PocketDock.cmd --backup "$HOME\PocketDock-$(Get-Date -Format yyyyMMdd).zip"` in PowerShell. To restore your own archive to a new folder, use `.\PocketDock.cmd --restore "$HOME\PocketDock-$(Get-Date -Format yyyyMMdd).zip" "$HOME\PocketDock-restored"`. On macOS or Linux, replace `.\PocketDock.cmd` with `.venv/bin/python research_backup.py` and use forward slashes in paths. Keep backups private. Restoration leaves the active data folder unchanged.

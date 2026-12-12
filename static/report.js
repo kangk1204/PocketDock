@@ -23,7 +23,7 @@
     Array.from(new Set(rows.map(r => r.property_version))).join(", ") + " · 실행 " + data.job +
     " · 계산 환경 " + (request.engine ? JSON.stringify(request.engine) : "미기록") +
     " · 패널 SHA-256 " + (data.panel_hash || "미기록") +
-    " · 입력 조건 SHA-256 " + (data.context || "미기록") + " · " + data.replay;
+    " · 입력 조건 SHA-256 " + (data.context || "미기록") + (data.replay ? " · " + data.replay : "");
   const counts = { "패널": rows.length };
   for (const [code, label] of Object.entries(states)) {
     counts[label] = rows.filter(r => r.status === code).length;

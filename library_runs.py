@@ -29,7 +29,7 @@ from library_catalog import (
     property_reference,
     snapshot,
 )
-from library_search import POLICY, hierarchy_plan, replay
+from library_search import POLICY, hierarchy_plan, replay, reportable_replay
 from library_stereo import annotation
 from pose_rmsd import first_pose_sdf, pose_dispersion
 from quality import Excluded, inspect_site, prepared_environment, select_poses
@@ -615,6 +615,7 @@ def summary(job):
         # The worker may have switched to another pocket while the log was being read.
         if percent is not None and getjob(job)["updated"] == data["updated"]:
             docking_progress["vina_percent"] = percent
+    validation = json.loads(data["validation"] or "null")
     activity_path = RUNS / job / "activity.json"
     activity = json.loads(activity_path.read_text()) if activity_path.exists() else {}
     return {
@@ -627,7 +628,8 @@ def summary(job):
         "status": data["status"],
         "step": data["step"],
         "stop": bool(data["stop"]),
-        "validation": json.loads(data["validation"] or "null"),
+        "validation": validation,
+        "show_replay": reportable_replay(validation),
         "created": data["created"],
     }
 

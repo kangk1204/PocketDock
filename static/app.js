@@ -67,7 +67,7 @@ let submitting = false,
 const jobLabels = {
   loading: "상태 확인 중",
   submitting: "접수 요청 중",
-  queued: "대기열에서 대기 중",
+  queued: "실행 대기 중 · 앞선 작업이 끝나면 시작합니다",
   running: "계산 진행 중",
   complete: "계산 완료",
   failed: "실행 실패",
@@ -116,7 +116,7 @@ function showProgress(job, record) {
     : job.screen?.stopped && job.status === "complete"
       ? "중단 전 계산 결과 저장 완료"
       : jobLabels[job.status] || job.status;
-  const title = record.name + " · " + label;
+  const title = runLabel(record) + " · " + label;
   if ($("progressStatus").textContent !== title)
     $("progressStatus").textContent = title;
   const step = stopping
@@ -254,6 +254,9 @@ $("confirmStop").onclick = async () => {
     }
   }
 };
+function runLabel(r) {
+  return r.name + " · " + (r.ligand_label || "리간드 확인 중");
+}
 let records;
 function validRecord(r) {
   return (
@@ -273,7 +276,7 @@ try {
 }
 function save() {
   try {
-    localStorage.setItem("pocketdock.jobs", JSON.stringify(records));
+    localStorage.setItem("pocketdock.jobs", JSON.stringify(records, (key, value) => key === "ligand_label" ? undefined : value));
   } catch {
     /* Keep tracking in memory if browser storage is unavailable. */
   }
@@ -661,7 +664,7 @@ function historyTab(active) {
     for (const r of records) {
       const b = el(
         "button",
-        r.name +
+        runLabel(r) +
           " · " +
           r.sid.toUpperCase() +
           " · " +
@@ -875,7 +878,7 @@ async function showRepresentative(id, stamp, record, job) {
   body.prepend(
     el(
       "h3",
-      record.name +
+      runLabel(record) +
         " · " +
         w.sid.toUpperCase() +
         " · " +
@@ -1044,6 +1047,7 @@ async function observe(id) {
     });
     received = true;
     if (stamp !== resultVersion) return;
+    record.ligand_label = job.ligand_label;
     showProgress(job, record);
     if (record.status !== job.status) {
       record.status = job.status;
@@ -1108,7 +1112,7 @@ async function observe(id) {
     body.prepend(
       el(
         "div",
-        record.name +
+        runLabel(record) +
           " · " +
           record.sid.toUpperCase() +
           " · " +
@@ -1185,7 +1189,7 @@ async function observe(id) {
         }
         if (busy)
           $("progressStatus").textContent =
-            record.name + " · 서버 연결 확인 중";
+            runLabel(record) + " · 서버 연결 확인 중";
         $("connectionNote").hidden = false;
         $("connectionNote").textContent =
           "마지막으로 확인한 단계입니다. 2초 뒤 작업 상태를 다시 조회합니다.";
@@ -1338,25 +1342,35 @@ $("launch").onclick = async () => {
   } catch {
     /* Ignore incomplete browser history. */
   }
+  const localId = records[0]?.id;
   const linkId = new URLSearchParams(location.search).get("run");
   let linked;
+  try {
+    const data = await api("/api/projects", {cache:"no-store", signal:AbortSignal.timeout(8000)});
+    const names = new Map(records.map(r => [r.id, r.name]));
+    const server = data.items.filter(r => r.kind === "workbench").map(
+      ({id,name,acc,mode,sid,date,pocket,status,ligand_label}) =>
+        ({id,name:names.get(id) || name,acc,mode,sid,date,pocket,status,ligand_label})
+    );
+    const known = new Set(server.map(r => r.id));
+    records = [...server, ...records.filter(r => !known.has(r.id))];
+    save();
+    if (!$("history").hidden) historyTab(true);
+  } catch {
+    $("message").textContent = "서버 기록을 불러오지 못해 이 브라우저의 기록만 표시합니다.";
+  }
   if (!pending && linkId) {
-    try {
-      const data = await api("/api/projects");
-      linked = data.items.find(r => r.kind === "workbench" && r.id === linkId);
-      if (!linked) throw Error();
-      const {id, name, acc, mode, sid, date, pocket, status} = linked;
-      records = [{id, name, acc, mode, sid, date, pocket, status}, ...records.filter(r=>r.id!==id)];
-      save();
-    } catch {
+    linked = records.find(r => r.id === linkId);
+    if (!linked) {
       $("message").textContent = "요청한 실행 기록을 찾지 못했습니다.";
       return;
     }
   }
+  if (runId || busy || submitting) return;
   const recent =
     pending?.record || linked ||
     records.find((r) => ["running", "queued"].includes(r.status)) ||
-    records[0];
+    records.find(r => r.id === localId);
   if (recent && (pending || ["running", "queued"].includes(recent.status))) {
     busy = true;
     submitting = Boolean(pending);

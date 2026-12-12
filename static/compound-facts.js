@@ -54,7 +54,7 @@ function stereoText(r) {
 }
 function toxText(r) {
   const assays = { 0: "음성", 1: "양성", "0,1": "상충", "1,0": "상충" };
-  const clinical = { 0: "실패 표시 없음", 1: "독성 실패 기록", "0,1": "기록 상충", "1,0": "기록 상충" };
+  const clinical = { 0: "독성 표시 없음", 1: "독성 표시 있음", "0,1": "기록 상충", "1,0": "기록 상충" };
   return [
     "Ames (TDC) " + (assays[r.tox.ames] || "미평가"),
     "피부 감작성 (TDC) " + (assays[r.tox.skin_reaction] || "미평가"),

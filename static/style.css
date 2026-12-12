@@ -548,6 +548,9 @@ footer > span {
   position: absolute;
   inset: 0;
 }
+#historyList button, #resultBody, #progressStatus {
+  overflow-wrap: anywhere;
+}
 .summaryText,
 .winner {
   color: var(--teal);

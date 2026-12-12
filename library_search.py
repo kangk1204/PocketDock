@@ -10,6 +10,12 @@ SEEDS = (42, 53, 71, 101, 139)
 MIN_VALID_FRACTION = 0.8
 
 
+def reportable_replay(d):
+    """Limit interpretation to the current policy and benchmark panel size."""
+    return bool(d and d.get("policy") == POLICY and d.get("panel") == 500
+                and 0 < d.get("budget", 0) < 500 and d.get("top") and d.get("runs"))
+
+
 def hierarchy_plan(members, budget, seed=42):
     """Yield (member, phase) and receive its score or None after each docking."""
     if not members or budget <= 0:

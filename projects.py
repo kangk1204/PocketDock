@@ -1,4 +1,5 @@
 """Local annotations, separate from immutable docking inputs and results."""
+import hashlib
 import json
 import re
 import sqlite3
@@ -32,13 +33,27 @@ def connect():
     return db
 
 
+def ligand_label(req):
+    """Short input preview plus a fingerprint of the full submitted text."""
+    raw = req.get("ligand")
+    if not isinstance(raw, str) or not raw.strip():
+        return "리간드 미기록"
+    sdf = req.get("format") == "sdf"
+    title = raw.splitlines()[0] if sdf else raw
+    title = " ".join(title.split())
+    if len(title) > 36:
+        title = title[:33] + "…"
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+    return f'{"SDF" if sdf else "SMILES"} {title} · #{digest}'
+
+
 def workbench(folder: Path):
     req = json.loads((folder / "request.json").read_text())
     state = json.loads((folder / "state.json").read_text())
     site = state.get("winner") or {}
     if req.get("pocket") and (folder / "result.json").is_file():
         site = json.loads((folder / "result.json").read_text())["pocket"]
-    return dict(kind="workbench", id=folder.name, name=req["accession"], acc=req["accession"],
+    return dict(kind="workbench", ligand_label=ligand_label(req), id=folder.name, name=req["accession"], acc=req["accession"],
                 mode=req.get("mode", "manual"), status=state["status"], date=1000 * (state.get("submitted_at")
                 or (folder / "request.json").stat().st_mtime), sid=site.get("sid") or "—",
                 pocket=req.get("pocket") or site.get("id"), version=None)

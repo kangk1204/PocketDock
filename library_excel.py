@@ -11,6 +11,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from library_catalog import CATEGORIES, PROFILES
+from library_search import reportable_replay
 from runtime_paths import VERSION
 
 METRICS = {
@@ -42,14 +43,36 @@ def append_row(sheet, values):
     sheet.append(cells)
 
 
+def archive_workbook(job, request, rows):
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "보관 기록"
+    append_row(sheet, ["실행 ID", "릴리스", "표적", "화합물 ID", "이름", "상태",
+                       "Vina (kcal/mol)", "단계", "사유"])
+    for row in rows:
+        append_row(sheet, [job, request["version"], request["accession"], row["cid"],
+                           row["name"], row["status"], row["energy"], row["stage"], row["detail"]])
+    sheet.freeze_panes = "D2"
+    sheet.auto_filter.ref = sheet.dimensions
+    for column, width in zip("ABCDEFGHI", (36, 20, 15, 32, 34, 16, 18, 22, 50)):
+        sheet.column_dimensions[column].width = width
+    note = book.create_sheet("자료 범위")
+    append_row(note, ["개별 제품 재고 확인을 도입하기 전의 실행입니다. 처리한 화합물만 포함합니다."])
+    append_row(note, ["실행 ID", job])
+    append_row(note, ["실행 당시 설정", json.dumps(request, ensure_ascii=False)])
+    stream = BytesIO()
+    book.save(stream)
+    return stream.getvalue()
+
+
 def replay_summary(run):
     d = json.loads(run.get("validation") or "null")
-    if not d or not d.get("runs") or not d.get("top"):
-        return "이 실행의 회수율 자료 없음"
+    if not reportable_replay(d):
+        return ""
     scores = [s.get("recall") for s in d["runs"]]
     if any(v is None for v in scores):
         return "회수율 산출 불가"
-    return (f'{d.get("policy") or "정책 미기록"} · 전수 결과 상위 {d["top"]}종 중 '
+    return (f'계층 탐색 모의 비교 · 500종 중 {d["budget"]}종 탐색 · 전수 결과 상위 {d["top"]}종 중 '
             f'{len(scores)}회 평균 {sum(scores)/len(scores):.1%} 회수 · 실험 활성 예측 정확도와는 다른 지표입니다.')
 
 
@@ -86,7 +109,7 @@ def result_workbook(run, rows):
         "약물 유사도 QED (0–1)",
         "경구 물성 위반 (0–4개)",
         "예측 수용해도 (µM)",
-        "임상 독성 실패 기록 (ClinTox)",
+        "ClinTox 기록 (CT_TOX)",
         "2D 파마코포어 군집",
         "파마코포어 특징 쌍 패턴 수",
         "공급사 수용해도 (mM·원문)",
@@ -158,8 +181,8 @@ def result_workbook(run, rows):
             for endpoint in ("ames", "skin_reaction")
         ]
         clinical = {
-            (0,): "실패 표시 없음",
-            (1,): "독성 실패 기록",
+            (0,): "독성 표시 없음",
+            (1,): "독성 표시 있음",
             (0, 1): "기록 상충",
         }.get(tuple(sorted(r["tox"].get("clinical_failure", []))), "미수록")
         append_row(
@@ -254,7 +277,7 @@ def result_workbook(run, rows):
         ("공통 포켓 ID", req.get("pocket")),
         ("라이브러리", CATEGORIES[req["category"]]),
         ("필터 강도", PROFILES[req["profile"]]),
-        ("탐색 재평가", replay_summary(run)),
+        *([("탐색 재평가", summary)] if (summary := replay_summary(run)) else []),
         ("라이브러리 버전", req["version"]),
         (
             "추가 지표 출처",
@@ -285,7 +308,7 @@ def result_workbook(run, rows):
         ),
         (
             "ClinTox",
-            "임상시험에서 독성 사유로 실패한 기록을 표시합니다. 미수록이면 연결된 자료가 없습니다.",
+            "표준화한 구조에 연결된 CT_TOX 값입니다. 1은 독성 표시, 0은 표시 없음, 두 값이 함께 있으면 상충입니다. 승인 여부는 별도 항목입니다.",
         ),
         (
             "2D 파마코포어 군집",

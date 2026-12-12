@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id);
 const rows = [];
 const dirty = new Set();
 const states = {complete:"완료",running:"진행 중",queued:"대기",paused:"중단됨",failed:"실패",cancelled:"취소",no_match:"통과 없음"};
-const title = r => [r.favorite ? "★" : "", r.project || "미분류", r.acc, r.kind === "library" ? "라이브러리" : "워크벤치", states[r.status] || r.status].filter(Boolean).join(" · ");
+const title = r => [r.favorite ? "★" : "", r.project || "미분류", r.acc, r.ligand_label, r.kind === "library" ? "라이브러리" : "워크벤치", states[r.status] || r.status].filter(Boolean).join(" · ");
 const info = r => [new Date(r.date).toLocaleString("ko-KR"),r.mode,r.sid,r.pocket && "#" + r.pocket,r.version,r.id].filter(Boolean).join(" · ");
 function filter() {
   const q = $("search").value.trim().toLowerCase();

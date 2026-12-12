@@ -4,6 +4,9 @@ Windows 11 x64용입니다. 설치 파일에 전자서명이 없으며 Windows�
 
 ## 처음 열기
 
+SmartScreen이나 백신이 설치를 차단하면 보안 설정을 유지하고 설치 파일과 SHA256SUMS.txt를 기관 전산 담당자에게 전달하세요. 기존 버전에서 계산 중이면 작업을 마치고 서버를 종료한 뒤 새 버전을 실행하세요.
+
+
 압축을 풀고 QuickStart-KO.pdf 또는 QuickStart-EN.pdf를 읽어 주세요. PowerShell에서 `Get-FileHash .\PocketDock-Setup.exe`로 계산한 값을 SHA256SUMS.txt와 대조할 수 있습니다. 송신자에게 별도로 받은 해시와도 비교하세요.
 
 설치 창에서 Y를 입력하면 현재 사용자의 %LOCALAPPDATA%\Programs\PocketDockRC 아래 설치하고 바탕화면에 PocketDock RC 바로가기를 만듭니다. 바로가기를 만들지 못하면 설치 폴더의 PocketDock.cmd를 실행합니다. 최초 실행에 인터넷과 여유 공간 6 GB 이상이 필요합니다. Python과 계산 도구를 자동으로 준비합니다. 서버 창을 유지하고 http://127.0.0.1:8078 에서 이용하세요. 단백질 자료가 준비되면 먼저 워크벤치를 쓸 수 있습니다. 라이브러리는 별도로 준비됩니다.
@@ -39,15 +42,17 @@ Unsigned Windows x64 self-extracting test build. Windows runtime verification is
 
 포켓 아래 숫자는 각 잔기와 리간드 사이에서 가장 가까운 두 중원자의 거리입니다. 5 Å 안에 있는 잔기를 최대 6개까지 표시합니다. 거리를 누르면 해당 위치를 확대합니다. 거리만으로 수소 결합이나 결합력을 판단할 수 없습니다.
 
-## RC6에서 실행 기록 관리하기
+## RC7에서 실행 기록 관리하기
+
+워크벤치 기록에 SMILES 앞부분이나 SDF 제목과 입력 식별자가 표시됩니다. # 뒤 12자리는 입력 원문에서 계산하므로 같은 화합물도 표기 방식에 따라 달라집니다. 연구 노트를 공유할 때는 리간드 정보도 포함되는지 확인하세요.
 
 **프로젝트**에서 실행을 찾고 **연구 노트**를 펼치세요. 프로젝트 이름과 메모를 입력하고 저장하세요. **연구 노트 저장**은 화면에 표시된 기록의 메모를 텍스트로 내보냅니다.
 
 전체 데이터를 백업하려면 PocketDock 서버를 종료하고 설치 폴더에서 PowerShell을 여세요. 아래 첫 줄은 사용자 폴더에 ZIP을 만듭니다. 두 번째 줄은 복원할 때만 실행하세요.
 
 ```powershell
-.\PocketDock.cmd --backup "$HOME\PocketDock.zip"
-.\PocketDock.cmd --restore "$HOME\PocketDock.zip" "$HOME\PocketDock-restored"
+.\PocketDock.cmd --backup "$HOME\PocketDock-$(Get-Date -Format yyyyMMdd).zip"
+.\PocketDock.cmd --restore "$HOME\PocketDock-$(Get-Date -Format yyyyMMdd).zip" "$HOME\PocketDock-restored"
 ```
 
 직접 만든 백업만 사용하세요. 복원할 폴더는 새 이름을 지정하세요. 파일 무결성과 SQLite 검사가 끝나면 복원본이 생깁니다. 앱은 계속 기존 데이터를 사용합니다. 복원본을 사용하려면 서버가 종료된 상태에서 `%LOCALAPPDATA%\PocketDock\data`를 다른 이름으로 보관하고 복원 폴더를 그 자리에 `data`로 옮기세요. ZIP에 연구 자료와 메모가 포함되므로 비공개로 보관하세요.

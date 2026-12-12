@@ -100,10 +100,13 @@ def main(root):
     group.add_argument("--backup", type=Path)
     group.add_argument("--restore", nargs=2, type=Path, metavar=("ZIP", "NEW_FOLDER"))
     args = parser.parse_args()
-    if args.backup:
-        backup(root, args.backup)
-    else:
-        restore(*args.restore)
+    try:
+        if args.backup:
+            backup(root, args.backup)
+        else:
+            restore(*args.restore)
+    except FileExistsError:
+        raise SystemExit("같은 이름의 파일이나 폴더가 있습니다. 새 이름을 지정하세요.") from None
     print("완료", args.backup or args.restore[1])
 
 

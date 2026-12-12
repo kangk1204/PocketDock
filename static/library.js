@@ -865,10 +865,9 @@ function updateElapsed() {
 }
 setInterval(() => { if (elapsedSince) updateElapsed(); }, 1000);
 function validationText(d) {
-  const policy = d.policy || "버전 미기록";
   const percent = n => Number((100 * n).toFixed(1)) + "%";
   const parts = [
-    "계층 탐색 재현 · " + policy,
+    "전수 결과로 계층 탐색 모의 비교",
     d.panel + "종 중 " + d.budget + "종 탐색 (" + percent(d.budget / d.panel) + ")",
   ];
   if (d.budget >= d.panel || !d.runs?.length)
@@ -1132,7 +1131,7 @@ async function poll(openWhenActive = false) {
   setText("bundleLink", busy ? "현재 결과 묶음 (.zip)" : "결과 묶음 (.zip)");
   $("excelLink").href = "/api/library/runs/" + id + "/results.xlsx";
   $("csvLink").href = "/api/library/runs/" + id + "/results.csv";
-  const d = s.validation;
+  const d = s.show_replay ? s.validation : null;
   $("validation").textContent = d ? validationText(d) : "";
   if (s.activity?.endpoint) {
     const a = s.activity;
@@ -1454,11 +1453,14 @@ async function loadArchive() {
 $("oldRuns").onchange = async event => {
   const id = event.target.value;
   const body = $("oldRows");
+  $("archiveDownload").hidden = true;
   body.replaceChildren();
   if (!id) return;
   try {
     const records = await api("/runs/" + id + "/archive");
     if ($("oldRuns").value !== id) return;
+    $("archiveDownload").href = "/api/library/runs/" + id + "/archive.xlsx";
+    $("archiveDownload").hidden = false;
     for (const record of records) {
       const row = body.insertRow();
       for (const value of [record.name, labels[record.status], record.energy ?? "—", [record.stage, record.detail].filter(Boolean).join(" · ")])
