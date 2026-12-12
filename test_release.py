@@ -10,6 +10,39 @@ from runtime_paths import acquire
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_fixed_panel_resume_without_windows_symlink_privileges(self):
+        import json
+        import library_runs as runs
+
+        req = {"pocket": 123, "strategy": "diverse", "budget": 1}
+        with (
+            TemporaryDirectory() as tmp,
+            patch.object(runs, "RUNS", Path(tmp)),
+            patch.object(Path, "symlink_to", side_effect=PermissionError("WinError 1314")) as link,
+            patch.object(runs, "members", return_value=[{"id": "saved"}]),
+            patch.object(runs, "prepare_fixed_run", return_value=("context", (None,) * 7)),
+            patch.object(runs, "quarantine", return_value=set()),
+        ):
+            runs.initialize()
+            folder = Path(tmp) / "job"
+            folder.mkdir()
+            with runs.database() as db:
+                db.execute("INSERT INTO runs(id, request, status) VALUES('job', ?, 'queued')", (json.dumps(req),))
+                db.execute("INSERT INTO outcomes(job, cid, energy) VALUES('job', 'saved', -1.25)")
+            (folder / "receptor.pdbqt").write_bytes(b"receptor")
+            # Missing structure must fail without removing the checkpoint or leaving partial files.
+            runs._run("job")
+            self.assertEqual(runs.getjob("job")["status"], "failed")
+            (folder / "structure.pdb").write_bytes(b"structure")
+            runs.transition("job", "queued", "retry")
+            runs._run("job")
+            self.assertEqual(runs.getjob("job")["status"], "complete")
+            self.assertEqual(runs.done_rows("job")[0]["energy"], -1.25)
+            self.assertEqual((folder / "receptor.pdbqt").read_bytes(), b"receptor")
+            self.assertEqual((folder / "structure.pdb").read_bytes(), b"structure")
+            self.assertFalse(list(folder.glob("tmp*")))
+            link.assert_not_called()
+
     def test_site_progress_is_isolated_and_cleared_on_completion(self):
         import asyncio
         import uuid

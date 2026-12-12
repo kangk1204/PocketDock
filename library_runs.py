@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import math
+import shutil
 import sqlite3
 import subprocess
 import time
@@ -325,8 +326,9 @@ def _run(job):
         with TemporaryDirectory(dir=folder) as temp:
             work = Path(temp)
             if not automatic:
-                for name in ["receptor.pdbqt", "structure.pdb"]:
-                    (work / name).symlink_to(folder / name)
+                # Stage once per panel. Windows users may lack symlink privileges.
+                for name in ("receptor.pdbqt", "structure.pdb"):
+                    shutil.copyfile(folder / name, work / name)
             while True:
                 if getjob(job)["stop"]:
                     transition(job, "paused", "일시 중단 · 완료된 화합물 보관")
