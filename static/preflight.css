@@ -63,7 +63,15 @@
 .pf-pages { margin-top:12px; font-variant-numeric:tabular-nums }
 .pf-preview { background:#f3f7f5; border-radius:10px; padding:16px; overflow-wrap:anywhere }
 #pfScene { position:relative; overflow:hidden; height:clamp(210px,34vh,390px); border-radius:8px; margin-top:12px }
-.library-page .library-heading { min-height:116px; padding-block:20px; margin-top:20px }
+.library-page .library-heading { min-height:0; margin:16px 0 12px; padding:18px 24px }
+.library-heading > div { display:flex; align-items:center; flex-wrap:wrap; gap:8px 24px }
+.library-heading #releaseInfo, .library-heading #catalogUpdate { margin:0 }
+.library-heading #catalogUpdate { flex-basis:100% }
+@media(max-width:540px) {
+  .library-page .library-heading { padding:16px }
+  .library-heading #releaseInfo { gap:4px 8px }
+  .library-heading .release-version { padding:0; border:0 }
+}
 .library-page .library-heading h1 { font-size:clamp(26px,2.2vw,32px) }
 .library-page #scopeSummary { border-left:3px solid var(--tone); padding:0 0 0 14px }
 .library-page #scopeSummary h2 { font-size:16px; margin:0 }

@@ -68,10 +68,11 @@ function req() {
   return {
     version,
     category: $("category").value,
+    ...($("route").value && { route: $("route").value }),
     profile: $("profile").value,
     size: +$("size").value,
     strategy: $("strategy").value,
-    budget: +$("budget").value,
+    budget: $("strategy").value === "full" ? +$("size").value : +$("budget").value,
     accession: accession(),
     smart: $("siteMode").value === "smart",
     pocket: $("siteMode").value === "auto" ? null : +$("pockets").value,
@@ -108,6 +109,28 @@ function updateMemberNavigation(loading = false) {
     // Keep keyboard focus on the navigation button while another page loads.
     button.setAttribute("aria-disabled", String(loading || atLimit));
   }
+}
+function stockCheck(release, cid, offer) {
+  const group = node("span");
+  const check = node("button", "재고 표기 다시 확인");
+  check.className = "textbtn";
+  check.type = "button";
+  const status = node("span");
+  status.setAttribute("role", "status");
+  group.append(check, " ", status);
+  check.onclick = async () => {
+    check.disabled = true;
+    status.textContent = "공급사 조회 중";
+    try {
+      const url = [release, cid, offer.sku].map(encodeURIComponent).join("/");
+      const latest = await api("/stock/" + url + "?vendor=" + encodeURIComponent(offer.vendor), {});
+      status.textContent = latest.confirmed
+        ? latest.checked + " UTC · 재고 표기 확인" + (latest.purity ? " · 순도 " + latest.purity : "")
+        : "재고 확인 불가 · 구매 보류";
+    } catch (e) { status.textContent = e.message; }
+    finally { check.disabled = false; }
+  };
+  return group;
 }
 function detail(index) {
   const r = memberPage.items[index];
@@ -160,32 +183,12 @@ function detail(index) {
     p.append(
       a.name ? a.name + " · " : "",
       a.review ? a.vendor + " · " + a.sku + " · 구매 보류 (공급 구조 확인 필요)" : link(a.vendor + " · " + a.sku, a.url),
-      " · " + a.checked + " 재고 근거 · ",
+      " · " + offerNote(a) + " · ",
       a.evidence.startsWith("https://")
         ? link("공급사 재고 목록", a.evidence)
         : a.evidence,
     );
-    const check = node("button", "재고 표기 다시 확인");
-    check.className = "textbtn";
-    check.type = "button";
-    const status = node("span");
-    status.setAttribute("role", "status");
-    check.onclick = async () => {
-      check.disabled = true;
-      status.textContent = "공급사 조회 중";
-      try {
-        const url = [version, r.id, a.sku].map(encodeURIComponent).join("/");
-        const latest = await api("/stock/" + url, {});
-        status.textContent = latest.confirmed
-          ? latest.checked + " UTC · 공급사 재고 표기 확인"
-          : "현재 재고 표기를 확인할 수 없습니다. 제품 페이지에서 확인하세요.";
-      } catch (e) {
-        status.textContent = e.message;
-      } finally {
-        check.disabled = false;
-      }
-    };
-    if (!a.review) p.append(" ", check, " ", status);
+    if (!a.review) p.append(" ", stockCheck(version, r.id, a));
     if (a.water != null) p.append(" · 공급사 수용해도(mM 원문) " + a.water);
     if (a.observations?.length) {
       const sources = node("small", a.observations.map(o =>
@@ -230,12 +233,28 @@ function detail(index) {
     );
 }
 let estimateRev = 0;
-async function estimate() {
-  const rev = ++estimateRev,
-    p = req();
+function clearEstimate(message = "") {
   $("libLaunch").disabled = true;
   $("sampleHint").hidden = true;
+  setText("estimate", message);
+  return ++estimateRev;
+}
+async function estimate() {
+  const rev = clearEstimate(), p = req();
+  $("budget").disabled = p.strategy === "full";
+  $("budgetHelp").textContent = p.strategy === "full"
+    ? "전수 도킹은 전체를 처리합니다. 수를 제한하려면 다양성 표본 또는 계층 탐색을 선택하세요."
+    : p.strategy === "hierarchy" ? "계층 탐색은 상위 후보를 놓칠 수 있습니다. 전체 후보를 비교하려면 전수 도킹을 선택하세요."
+    : "구조 다양성을 고려해 최대 화합물 수만큼 선택합니다.";
   if (stopSiteWait) return;
+  if (p.strategy !== "full" && !$("budget").validity.valid) {
+    setText("estimate", "최대 화합물 수는 1~100,000 사이의 정수로 입력하세요.");
+    return;
+  }
+  if (!$("intensity").validity.valid) {
+    setText("estimate", "탐색 강도는 1~32 사이의 정수로 입력하세요.");
+    return;
+  }
   if (p.accession && (panelScope?.accession !== p.accession || !panelScope.passed)) {
     $("estimate").textContent = panelScope?.passed === 0 ? "사전 통과 0개 · 다른 표적을 선택하세요." : "표적의 사전 검사를 확인하세요.";
     return;
@@ -245,24 +264,17 @@ async function estimate() {
     $("estimate").textContent = "사전 제외 · " + exclusion + ". 다른 포켓을 선택하세요.";
     return;
   }
-  $("budget").disabled = p.strategy === "full";
-  $("budgetHelp").textContent = p.strategy === "full"
-    ? "전수 도킹은 전체를 처리합니다. 수를 제한하려면 다양성 표본 또는 계층 탐색을 선택하세요."
-    : p.strategy === "hierarchy" ? "계층 탐색은 상위 후보를 놓칠 수 있습니다. 전체 후보를 비교하려면 전수 도킹을 선택하세요."
-    : "구조 다양성을 고려해 최대 화합물 수만큼 선택합니다.";
   if (
     (p.pocket !== null && !p.pocket) ||
     !p.accession ||
-    !panelCount ||
-    !$("intensity").checkValidity() ||
-    !p.budget ||
-    p.budget > 5000
+    !panelCount
   ) {
     $("estimate").textContent = p.smart && !p.pocket ? "공통 포켓을 선택하면 실행할 수 있습니다." : "패널과 유효한 표적·포켓을 선택하세요.";
     return;
   }
   try {
-    const d = await api("/estimate", { ...p, request_id: crypto.randomUUID() });
+    setText("estimate", "선택한 조건으로 계산 시간을 확인하고 있습니다…");
+    const d = await api("/estimate", { ...p, request_id: crypto.randomUUID() }, 30000);
     if (rev !== estimateRev) return;
     const unavailable =
       p.strategy === "hierarchy" && d.total > 500 && !d.validated;
@@ -281,7 +293,7 @@ async function estimate() {
     }
     $("libLaunch").disabled = unavailable || !d.attempts;
   } catch (e) {
-    if (rev === estimateRev) error(e);
+    if (rev === estimateRev) setText("estimate", "실행 조건을 확인하지 못했습니다. " + e.message);
   }
 }
 function updatePanelStats(d) {
@@ -298,6 +310,15 @@ function updatePanelStats(d) {
       (d.panel_without_pharm ? " 특징 쌍이 없는 패널 화합물 " + d.panel_without_pharm + "종은 파마코포어 군집 수에서 제외합니다." : "")
     : "";
   $("thresholds").textContent = d.filter_description || "";
+  $("toxSummary").hidden = !d.route;
+  if (d.route) {
+    $("gradeCounts").replaceChildren(...Array.from($("toxFilter").options).slice(1).map(o => {
+      const count = node("span", o.text + "  " + (d.panel_grades[o.value] ?? 0));
+      count.className = "grade-" + o.value;
+      return count;
+    }));
+    setText("stockNotice", "카테고리 내 보류 " + d.held_count + "종 · 선택 패널 재고 재확인 필요 " + d.stale_count + "종");
+  }
   $("filterReasons").textContent =
     "전체 골격 " +
     d.before_scaffolds +
@@ -336,14 +357,14 @@ async function preview(offset = 0, selectIndex = null) {
   clearTimeout(lookupTimer);
   if (!version) return;
   const rev = ++revision;
-  const { category, profile, size } = req();
-  const key = [version, category, profile, size].join("/");
+  const { category, profile, size, route } = req();
+  const key = [version, category, profile, size, route].join("/");
   const panelChanged = key !== panelKey;
   if (panelChanged) {
     panelKey = "";
-    ++estimateRev;
+    clearEstimate("패널을 불러오고 있습니다…");
     panelCount = 0;
-    $("libLaunch").disabled = true;
+    $("libStats").hidden = true;
   }
   updateMemberNavigation(true);
   $("retryMembers").hidden = true;
@@ -351,17 +372,22 @@ async function preview(offset = 0, selectIndex = null) {
   $("page").textContent = "목록을 불러오는 중…";
   const qs = new URLSearchParams({
     version, category, profile, size, q: $("lookup").value.trim(),
-    excluded: $("membership").value, sort: memberSort, direction: memberDirection,
+    excluded: $("membership").value !== "false", sort: memberSort, direction: memberDirection,
+    ...(route && {route}), ...($("toxFilter").value && {grade: $("toxFilter").value}),
+    ...($("membership").value === "held" && {held: true}),
   });
   try {
     const d = await api("/panel?" + qs + "&offset=" + offset + "&limit=" + memberPageSize, undefined, 30000);
     if (rev !== revision) return;
     if (panelChanged) {
       updatePanelStats(d);
+      $("libStats").hidden = false;
       panelKey = key;
     }
     $("memberScope").textContent = optionLabel("category", category) + " · " +
-      "필터 강도 " + optionLabel("profile", profile) + " · " + ($("membership").value === "true"
+      (route ? optionLabel("route", route) + " · " : "") +
+      "필터 강도 " + optionLabel("profile", profile) + " · " + ($("membership").value === "held"
+        ? "보류 목록" : $("membership").value === "true"
         ? "카테고리에서 필터로 제외된 화합물" : "선택 패널 " + d.panel.toLocaleString() + "종");
     const rows = $("memberRows");
     rows.replaceChildren();
@@ -382,18 +408,21 @@ async function preview(offset = 0, selectIndex = null) {
       tr.onclick = event => {
         if (!event.target.closest("a, button") && !window.getSelection()?.toString()) button.click();
       };
-      tr.insertCell().append(button);
+      const compound = tr.insertCell();
+      compound.append(button);
+      if (v.assessment) compound.append(node("br"), node("small", gradeText(v)));
       const o = v.offers[v.matched_offer];
       const product = tr.insertCell();
       if (o.name && o.name !== v.name) product.append(node("small", o.name), node("br"));
       const label = o.vendor + " · " + o.sku;
       product.append(o.review ? label + " · 구매 보류" : link(label, o.url));
       for (const x of [
-        o.checked || "미기록",
+        (o.checked || "미기록") + (o.stale ? " · 재확인" : ""),
         v.sa ?? "미산출",
         v.logS ?? "미산출",
         v.qed ?? "미산출",
-        v.reasons?.join(", ") || "포함",
+        v.reasons?.length ? (v.assessment && !v.assessment.exclude.length ? "보류 · " : "") +
+          v.reasons.join(", ") : "포함",
       ])
         tr.insertCell().textContent = x;
     }
@@ -418,6 +447,7 @@ async function preview(offset = 0, selectIndex = null) {
   } catch {
     if (rev === revision) {
       resetMembers();
+      if (panelChanged) clearEstimate("패널을 불러오지 못했습니다. 화합물 목록에서 다시 시도하세요.");
       $("memberMessage").textContent = "목록을 불러오지 못했습니다. 서버 연결과 목록 설정을 확인하세요.";
       $("memberMessage").hidden = false;
       $("retryMembers").hidden = false;
@@ -467,7 +497,7 @@ async function selectCommonSite(acc) {
   panel.hidden = false;
   $("smartSite").hidden = true;
   $("libLaunch").disabled = true;
-  setText("libLaunch", "공통 포켓 선정 중…");
+  setText("libLaunch", "선정 후 실행 가능");
   setText("estimate", "");
   setText("siteCounts", "구조와 결합 부위 확인 중");
   function tick() {
@@ -535,8 +565,7 @@ async function lookupTarget(level, recommendation) {
   const v = nextTarget();
   panelScope = null;
   Preflight.reset();
-  ++estimateRev;
-  $("libLaunch").disabled = true;
+  clearEstimate();
   $("siteReason").textContent = "";
   $("retrySmart").hidden = true;
   setText("smartTitle", "표적 단백질을 선택하세요.");
@@ -804,6 +833,7 @@ async function pose(r, candidate, representative) {
   try {
     const v = await api("/runs/" + id + "/view/" + r.cid + (candidate ? "?pocket=" + candidate.id : ""), undefined, 20000);
     if (!current()) return;
+    if (v.legacy) setText("libPoseNote", [r.name, siteName, "이전 기록 · 포즈 해시 미기록"].join(" · "));
     await drawLibraryPose({ ...v, pocket_id:pocket }, r.name, current);
     if (current()) posePlaceholder("");
   } catch (e) {
@@ -836,7 +866,8 @@ function inspectResult(r, redraw = true) {
     for (const o of r.products) {
       const label = [o.name, o.vendor, o.sku].filter(Boolean).join(" · ");
       $("resultOffer").append(o.review ? label + " · 구매 보류" : link(label, o.url),
-        node("small", "재고 확인 " + o.checked), node("br"));
+        node("small", offerNote(o)), node("br"));
+      if (r.assessment && !o.review) $("resultOffer").append(stockCheck(lastRequest.version, r.cid, o), node("br"));
     }
     if (r.status !== "accepted") setText("resultMetrics", "—");
     setText("resultBranch", "군집 " + r.group + " 전수 계산");
@@ -878,7 +909,7 @@ async function results(changed = false) {
     $("batchOutput").setAttribute("aria-busy", "true");
     setText("resultPage", "결과를 불러오는 중…");
   }
-  const query = ["matched", "review", "quarantined"].includes(scope) ? "&tier=" + scope : "&scaffolds=" + scope;
+  const query = scope === "toxicity" ? "&toxicity=true" : ["matched", "review", "quarantined"].includes(scope) ? "&tier=" + scope : "&scaffolds=" + scope;
   let v;
   try {
     v = await api("/runs/" + id + "/results?offset=" + o + query + (pocket ? "&pocket=" + pocket : ""), undefined, 20000);
@@ -894,6 +925,7 @@ async function results(changed = false) {
     throw e;
   }
   if (!current()) return;
+  $("toxRankOption").hidden = !v.has_toxicity;
   const sites = Object.entries(v.sites || {});
   $("resultPocketField").hidden = sites.length < 2;
   const picker = $("resultPocket");
@@ -919,6 +951,7 @@ async function results(changed = false) {
     tr.onclick = event => { if (!b.contains(event.target)) b.click(); };
     const nameCell = tr.insertCell();
     nameCell.append(b);
+    if (r.assessment) nameCell.append(node("small", gradeText(r)));
     if (r.warnings.length > 0 || r.interference?.length)
       nameCell.append(Object.assign(node("small", [r.warnings[0], r.interference?.length ? "PAINS" : ""].filter(Boolean).join(" · ")), { className: "needs-review" }));
     const score = tr.insertCell();
@@ -1046,8 +1079,9 @@ function renderContext(p) {
     p.recommendation ? "지능형 · " + smartSiteName(p.recommendation) :
       p.pocket == null ? "여러 구조·포켓 비교" : "공통 포켓 #" + p.pocket,
     optionLabel("category", p.category) + " / " + optionLabel("profile", p.profile),
+    p.route && optionLabel("route", p.route),
     optionLabel("strategy", p.strategy),
-  ].join(" · ") : "";
+  ].filter(Boolean).join(" · ") : "";
   const target = p && targetName(p.accession);
   const context = [target, conditions].filter(Boolean).join(" · ");
   setText("batchContext", context + (job ? " · 작업 #" + job.slice(0,6) : "") +
@@ -1396,8 +1430,10 @@ $("libForm").onsubmit = (e) => {
   if (!busy && !submitting && !$("libLaunch").disabled)
     submit({ ...req(), request_id: crypto.randomUUID() });
 };
-for (const k of ["category", "profile", "size", "membership", "memberLimit"])
+for (const k of ["category", "profile", "size", "membership", "memberLimit", "route", "toxFilter"])
   $(k).onchange = () => {
+    if (k === "category" && $("route").options.length)
+      $("route").value = ["dermal", "skin", "cosmetic"].includes($("category").value) ? "dermal" : "systemic";
     memberPageSize = Number($("memberLimit").value);
     resetMembers();
     preview();
@@ -1447,8 +1483,8 @@ $("prev").onclick = () => moveMemberPage(-1);
 $("next").onclick = () => moveMemberPage(1);
 $("prevCompound").onclick = () => moveCompound(-1);
 $("nextCompound").onclick = () => moveCompound(1);
-for (const k of ["strategy", "budget", "branch", "intensity"])
-  $(k).onchange = estimate;
+for (const k of ["strategy", "branch"]) $(k).onchange = estimate;
+for (const k of ["budget", "intensity"]) $(k).oninput = estimate;
 $("pockets").onchange = () => {
   nextTarget();
   setText("siteReason", "");
@@ -1482,21 +1518,19 @@ $("libProtein").oninput = () => {
   showPocketReview();
   setText("targetMessage", "");
   nextTarget();
-  ++estimateRev;
+  clearEstimate();
   setText("smartTitle", "표적 검색 중…");
   setText("smartEvidence", "");
   $("targetHits").replaceChildren();
   $("structures").replaceChildren();
   $("pockets").replaceChildren();
-  $("libLaunch").disabled = true;
   searchLibraryTarget();
 };
 $("recommendSite").onclick = async () => {
   const a = accession(),
     serial = nextTarget();
   if (!a || panelScope?.accession !== a || !panelScope.passed) return;
-  ++estimateRev;
-  $("libLaunch").disabled = true;
+  clearEstimate();
   $("recommendSite").disabled = true;
   $("siteReason").textContent = "";
   try {
@@ -1680,7 +1714,25 @@ async function loadCatalog() {
     $("category").add(opt(k, v));
   for (const [k, v] of Object.entries(c.profiles))
     $("profile").add(opt(k, v));
-  $("profile").value = c.filter_version >= 3 ? "loose" : "standard";
+  $("profile").value = c.filter_version === 3 ? "loose" : "standard";
+  if (c.filter_version >= 4) {
+    $("routeField").hidden = $("toxFilter").hidden = false;
+    for (const [k, v] of Object.entries(c.routes)) $("route").add(opt(k, v));
+    for (const [k, v] of Object.entries(c.grades)) $("toxFilter").add(opt(k, k + " · " + v));
+    $("membership").options[1].text = "보류·제외 전체";
+    $("membership").add(opt("held", "보류만 보기"));
+    $("size").add(opt(c.compounds, "적격 후보 전체"));
+    const hold = Object.entries(c.models.endpoints)
+      .filter(([key, m]) => m.can_hold && !key.startsWith("cyp") && !["cytotoxicity", "carcinogens_lagunin"].includes(key))
+      .map(([key]) => endpointNames[key]);
+    setText("modelNote", "자동 보류를 허용한 항목 · " + (hold.join(", ") || "없음") +
+      "\n학습 구조와 유사도 " + c.models.domain + " 이상, 두 모델 모두 " + c.models.high +
+      " 이상일 때 적용합니다. 나머지 예측은 검토용입니다.\n" + c.models.model + " · " + c.models.version +
+      "\n골격 분리 평가 · 전체 경고 민감도 / 고위험 기준 오탐률" +
+      Object.entries(c.models.endpoints).map(([key,m]) => "\n" + endpointNames[key] + " · " + (m.test
+        ? (m.warning.sensitivity * 100).toFixed(1) + "% / " + ((1 - m.hold.specificity) * 100).toFixed(1) + "% (n=" + m.test + ")"
+        : "평가 불가")).join(""));
+  }
   if (lastRequest) { renderContext(lastRequest); renderRunControls(); }
   prepareSetup();
 }

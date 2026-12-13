@@ -79,8 +79,16 @@
           <section class="card libcard">
             <h2 data-help="구매 근거가 있는 화합물 중 도킹에 쓸 후보를 고릅니다.">구매 가능 패널</h2>
             <fieldset id="libSetup" class="lib-controls" aria-label="구매 가능 패널 설정">
-              <label for="category" data-help="천연물, 피부 국소 의약품 등 탐색할 화합물 집합을 고릅니다.">카테고리</label
-              ><select id="category"></select>
+              <div class="fields panel-source">
+                <div>
+                  <label for="category" data-help="천연물, 피부 국소 의약품 등 탐색할 화합물 집합을 고릅니다.">카테고리</label>
+                  <select id="category"></select>
+                </div>
+                <div id="routeField" hidden>
+                  <label for="route">적용 경로</label>
+                  <select id="route"></select>
+                </div>
+              </div>
               <div class="fields">
                 <div>
                   <label for="profile" data-help="물성과 독성 시험 기록을 기준으로 화합물을 얼마나 엄격하게 거를지 정합니다.">필터 강도</label
@@ -105,12 +113,19 @@
                 <div><dt data-help="분자 구조 지문이 비슷한 화합물의 묶음입니다. 패널이 대표하는 수와 필터 통과 집합의 전체 수를 표시합니다.">구조 군집</dt><dd id="structureCoverage">—</dd></div>
                 <div><dt data-help="수소결합 등 기능기가 분자 안에서 몇 개의 결합을 사이에 두고 놓이는지로 묶었습니다. 패널과 통과 집합의 군집 수입니다.">2D 파마코포어 군집</dt><dd id="pharmCoverage">—</dd></div>
               </dl>
+              <div id="toxSummary" hidden>
+                <strong>패널 독성 등급</strong>
+                <div id="gradeCounts"></div>
+                <p class="note" id="stockNotice"></p>
+                <p class="note">단일 예측 경고는 표준 패널에 남깁니다. 미평가와 낮은 예측값은 인체 안전을 보장하지 않습니다.</p>
+              </div>
               <p class="note" id="diversityNote"></p>
             </div>
             <details>
               <summary data-help="현재 필터의 기준값과 사유별 제외 화합물 수를 확인합니다.">필터 기준과 제외 사유</summary>
               <p id="thresholds"></p>
               <p id="filterReasons"></p>
+              <p id="modelNote" class="note property-values"></p>
               <p class="note">
                 재고 근거는 SKU별 확인 시점의 기록입니다. 제품 링크에서 공급
                 가능한 포장·수량을 확인하세요. Ames와 피부 반응 자료는 구조가
@@ -189,13 +204,6 @@
                 </button>
                 <p id="siteReason" role="status"></p>
               </div>
-              <div id="siteWait" hidden>
-                <div class="wait-head" role="status"><span aria-hidden="true"></span>공통 포켓을 고르고 있어요. 잠시 기다려 주세요.</div>
-                <div class="wait-times"><strong id="siteEta"></strong><span id="siteElapsed"></span></div>
-                <progress aria-label="포켓 후보 확인 중"></progress>
-                <div id="siteCounts"></div>
-                <div>선정이 끝나면 아래에서 패널 도킹을 실행할 수 있어요.</div>
-              </div>
               <details id="pocketReview" hidden></details>
               <details id="advanced">
                 <summary>고급 설정</summary>
@@ -228,7 +236,7 @@
                     id="budget" aria-describedby="budgetHelp"
                     type="number"
                     min="1"
-                    max="5000"
+                    max="100000"
                     value="150"
                     required
                   />
@@ -242,14 +250,22 @@
               </div>
             </details>
             </fieldset>
-            <div class="dock-actions">
-              <p id="sampleHint" class="sample-hint" aria-live="polite" hidden></p>
-              <p class="note" id="estimate"></p>
-              <button id="libLaunch" class="primary" type="submit" aria-haspopup="dialog" aria-controls="batchDialog" disabled>
-                패널 도킹 실행
-              </button>
-            </div>
           </section>
+        </div>
+        <div class="dock-actions">
+          <div id="siteWait" hidden>
+            <div class="wait-head" role="status"><span aria-hidden="true"></span>공통 포켓을 고르고 있습니다</div>
+            <div class="wait-times"><strong id="siteEta"></strong><span id="siteElapsed"></span></div>
+            <progress aria-label="포켓 후보 확인 중"></progress>
+            <div id="siteCounts"></div>
+          </div>
+          <div role="status" aria-atomic="true">
+            <p id="estimate"></p>
+            <p id="sampleHint" class="note" hidden></p>
+          </div>
+          <button id="libLaunch" class="primary" type="submit" aria-haspopup="dialog" aria-controls="batchDialog" disabled>
+            패널 도킹 실행
+          </button>
         </div>
       </form>
       <section class="card libcard not-ready" id="members" hidden>
@@ -269,6 +285,9 @@
           <select id="membership" aria-label="포함 또는 제외 목록">
             <option value="false">포함된 화합물</option>
             <option value="true">제외된 화합물</option>
+          </select>
+          <select id="toxFilter" aria-label="목록 독성 등급 필터" hidden>
+            <option value="">모든 독성 등급</option>
           </select>
           <div class="member-search">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
@@ -353,6 +372,7 @@
                 <label for="resultScope" data-help="전체 결과를 보거나, 같은 포켓과 골격에서 점수가 가장 낮은 통과 화합물만 봅니다.">결과 보기</label>
                 <select id="resultScope">
                   <option value="false">모든 화합물</option>
+                  <option id="toxRankOption" value="toxicity" hidden>포켓·구조 검토 등급별 독성 우선 순위</option>
                   <option value="matched">입력·포즈 일치 순위</option>
                   <option value="review">구조 검토 필요 순위</option><option value="quarantined">격리 제품 · 순위 제외</option>
                   <option value="true">포켓별로 골격당 한 종씩 보기</option>

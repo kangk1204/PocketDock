@@ -121,7 +121,27 @@ def label(name):
     return None
 
 
+def offer_key(offer):
+    return offer["vendor"] + "/" + offer["sku"]
+
+
+def quarantined(offer, conflicts):
+    # Old releases stored Selleck conflicts keyed only by SKU.
+    return (offer.get("vendor", "") + "/" + offer.get("sku", "") in conflicts
+            or offer.get("sku") in conflicts)
+
+
+def fresh(offer, today=None):
+    try:
+        age = (today or datetime.now(UTC).date()) - datetime.fromisoformat(offer["checked"]).date()
+        return 0 <= age.days <= 30
+    except (KeyError, ValueError, TypeError):
+        return False
+
+
 def confirm(row):
+    if row.get("vendor", "Selleck Korea") != "Selleck Korea" or urlsplit(row["url"]).hostname != "www.selleck.kr":
+        return None
     # Require a matching SKU and an explicit stock assertion on its own product page.
     try:
         page = supplier_session().get(row["url"], timeout=12)
@@ -133,8 +153,10 @@ def confirm(row):
             title and "국내 재고 보유" in title[1] and sku and sku[1] == row["sku"]
         ):
             return None
+        purity = re.search(r'id="value_purity">\s*(\d+(?:\.\d+)?%)\s*<', page.text)
         return dict(
             row,
+            purity=purity[1] if purity else None,
             evidence=title[1].strip(),
             checked=datetime.now(UTC).date().isoformat(),
             vendor="Selleck Korea",
@@ -162,6 +184,10 @@ def source_records():
                     records.setdefault(str(row["Cat"]), []).append({
                         "sheet": sheet, "row": index, "smiles": row.get("SMILES"),
                         "water": water_value(row.get("Water (mM)Max Solubility")),
+                        "nda": water_value(row.get("FDA NDA/ANDA")),
+                        "purity": water_value(row.get("Purity")),
+                        "price": water_value(row.get("Price")),
+                        "pack": water_value(row.get("Pack Size")),
                     })
         finally:
             book.close()
@@ -194,11 +220,8 @@ def collect(refresh=False, limit=8200):
     SOURCE.mkdir(parents=True, exist_ok=True)
     RDLogger.DisableLog("rdApp.*")
     download(CLINTOX, "clintox.csv.gz")
-    for name, file_id in [("ames", 4259564), ("skin_reaction", 4259609)]:
-        download(
-            f"https://dataverse.harvard.edu/api/access/datafile/{file_id}",
-            name + ".tab",
-        )
+    import library_toxicity
+    library_toxicity.collect()
     marks = SOURCE / "topical_labels.json"
     if not marks.exists():
         with ThreadPoolExecutor(3) as pool:
@@ -261,7 +284,7 @@ def collect(refresh=False, limit=8200):
         else {
             r["sku"]: r
             for line in proofs.read_text().splitlines()
-            if (r := json.loads(line))
+            if (r := json.loads(line)) and fresh(r)
         }
     )
     wanted = sorted(candidates, key=lambda r: not bool(r["skin"]))[:limit]

@@ -134,14 +134,16 @@ class EvaluationQueue:
         # The dispatcher is blocked while the child is calculating a panel.
         with self.lock:
             while not self._closing:
-                try:
-                    self.tick()
-                except Exception:
-                    log.exception("Unable to apply execution policy")
-                    self.paused = (
-                        "중단 요청을 저장하지 못했습니다. 저장 공간을 확인하세요"
-                    )
+                self._apply_policy()
                 self._signal.wait(timeout=1)
+
+    def _apply_policy(self):
+        try:
+            self.tick()
+        except Exception:
+            log.exception("Unable to apply execution policy")
+            self.paused = "실행 설정 적용 실패 · 저장 공간과 실행 로그를 확인하세요"
+            self._changed()
 
     def submit(self, kind, job, fn, *args, restore=False):
         key = (kind, job)
@@ -182,8 +184,10 @@ class EvaluationQueue:
                 if self._closing and not (self._drain and self._tasks):
                     return
                 if self.tick and not self.paused:
-                    self.tick()
+                    self._apply_policy()
                 if not self._tasks or self.paused or not self.preferences.allowed():
+                    if self._closing:
+                        return
                     if not self._tasks and self._armed and not self.registrations:
                         self._armed = False
                         if (

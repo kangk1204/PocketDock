@@ -25,6 +25,19 @@ from library_sources import audit_product, water_value
 
 
 class IntegrityTests(TestCase):
+    def test_input_rejects_ambiguous_atoms_and_collapsed_3d(self):
+        from rdkit import Chem
+
+        for text in ("C*O", "CC~O"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                parse_smiles(text)
+        mol = Chem.MolFromSmiles("CCO")
+        mol.AddConformer(Chem.Conformer(mol.GetNumAtoms()))
+        with self.assertRaisesRegex(ValueError, "3D"):
+            parse_sdf(Chem.MolToMolBlock(mol))
+        mol.GetConformer().Set3D(False)
+        self.assertEqual(parse_sdf(Chem.MolToMolBlock(mol)).GetNumHeavyAtoms(), 3)
+
     def test_completed_workbench_rejects_changed_inputs_across_routes(self):
         job = uuid4()
         with TemporaryDirectory() as tmp, patch.object(app, "JOBS", Path(tmp)):
@@ -162,6 +175,35 @@ class IntegrityTests(TestCase):
             self.assertEqual(item["matched_offer"], 1)
             self.assertEqual([o["url"] for o in item["offers"]], ["a", ""])
         self.assertEqual(row["offers"][1]["url"], "b")
+
+    def test_legacy_comparison_needs_matching_structure_and_ligand(self):
+        protein = "HEADER".ljust(62) + "4ZJV"
+        candidate = {"id": 9, "sid": "4zjv"}
+        source = {"pose": "alt", "selection": [], "protein_sha256": "stored"}
+
+        def validate():
+            return runs.validate_alternative(source, candidate, protein, "job", "ABC-UNKNOWN", "best")
+
+        with patch.object(runs, "pose_identity", return_value=("ABC-STEREO", "")):
+            self.assertTrue(validate())
+            self.assertEqual(runs.pose_context(protein, [], "alt", {}, source, {})["status"], "unknown")
+            candidate["sid"] = "2j6m"
+            with self.assertRaises(ValueError):
+                validate()
+            candidate["sid"] = "4zjv"
+            source["cid"] = "ABC-UNKNOWN"
+            with self.assertRaises(ValueError):
+                validate()
+            del source["cid"]
+        with patch.object(runs, "pose_identity", side_effect=[("ABC-1", ""), ("ABC-2", "")]):
+            with self.assertRaises(ValueError):
+                validate()
+
+    def test_duplicate_alternatives_are_ambiguous(self):
+        site = {"pocket": 1, "structure": "abc",
+                "candidates": [{"id": 1, "sid": "abc", "energy": -5}, {"id": 2}, {"id": 2}]}
+        with self.assertRaisesRegex(ValueError, "중복"):
+            runs.validate_representative({"pocket": None}, {"representative": site}, "A", -5)
 
     def test_saved_protein_identity_and_cache_scope(self):
         self.assertEqual(len({runs.cache_key("a", "CC"), runs.cache_key("b", "CC"), runs.cache_key("a", "CCC")}), 3)
@@ -376,7 +418,7 @@ class IntegrityTests(TestCase):
             self.assertEqual(csv_row["configured_pocket_id"], "42")
             self.assertEqual(csv_row["configured_structure"], "1xkk")
             self.assertEqual(x["PAINS 간섭 경고"], "alert")
-            self.assertEqual(x["등급 내 순위"], r["tier_rank"])
+            self.assertEqual(x["동일 포켓·등급 내 순위"], r["tier_rank"])
 
     def test_automatic_pocket_keeps_its_identity_without_a_configured_site(self):
         req = dict(version="old", accession="P00533", pocket=None, strategy="full",
@@ -391,15 +433,21 @@ class IntegrityTests(TestCase):
                       metrics=json.dumps(dict(representative=site)))
         with (
             patch.object(runs, "getjob", return_value=run),
-            patch.object(runs, "members", return_value=[member]),
-            patch.object(runs, "done_rows", return_value=[result]),
+            patch.object(runs, "members", return_value=[member, dict(member, id="b"), dict(member, id="c")]),
+            patch.object(runs, "done_rows", return_value=[
+                dict(result, pose="a"),
+                dict(result, cid="b", pose="b", metrics=json.dumps(dict(representative=dict(site, pocket=52)))),
+                dict(result, cid="c", pose="c"),
+            ]),
             patch.object(runs, "property_reference", return_value=None),
             patch.object(runs, "compound_index", return_value={}),
             patch.object(runs, "quarantine", return_value={}),
             patch.object(runs, "annotation", return_value={"unassigned": 0, "status": "ok"}),
-            patch.object(runs, "pose_identity", return_value=("a", "CCO")),
+            patch.object(runs, "pose_identity", side_effect=lambda pose: (pose, "CCO")),
         ):
             rows = runs.result_rows("example")
+            self.assertEqual([r["tier_rank"] for r in rows], [1, 1, 2])
+            self.assertEqual([r["pocket_rank"] for r in rows], [1, 1, 2])
             exported = next(csv.DictReader(io.StringIO(runs.csv_result("example").lstrip("\ufeff"))))
         self.assertEqual(exported["configured_pocket_id"], "")
         self.assertEqual(exported["representative_pocket_id"], "51")

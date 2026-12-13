@@ -214,6 +214,14 @@ class LibraryTests(unittest.TestCase):
                 }
                 (work / "candidate_views/9.json").write_text(json.dumps(view))
                 site = library_runs.store_representative(root, work, manifest, cid)
+                alt = json.loads((root / (cid + ".views.json")).read_text())["9"]
+                candidate = site["candidates"][1]
+                args = (candidate, "receptor B", root.name, cid, "best")
+                self.assertFalse(library_runs.validate_alternative(alt, *args))
+                with self.assertRaises(ValueError):
+                    library_runs.validate_alternative(dict(alt, selection=[]), *args)
+                with self.assertRaises(ValueError):
+                    library_runs.validate_alternative(alt, candidate, "receptor B", "another", cid, "best")
                 self.assertEqual(
                     (root / (site["protein_sha256"] + ".pdb")).read_text(), "receptor A"
                 )

@@ -1,5 +1,6 @@
 """Versioned purchasable compound panels, chemical filters and two-level similarity index."""
 
+import argparse
 import csv
 import gzip
 import hashlib
@@ -31,6 +32,7 @@ from rdkit.Chem.Scaffolds import MurckoScaffold
 from rdkit.Contrib.SA_Score import sascorer
 from rdkit.SimDivFilters.rdSimDivPickers import MaxMinPicker
 
+import library_curation as curation
 import library_sources
 from catalog import DATA
 from library_references import CHEMBL, COCONUT, annotate
@@ -41,6 +43,7 @@ DIR = DATA / "libraries"
 SRC = DATA / "library_sources"
 CATEGORIES = {
     "drug": "Drug-like",
+    "human": "인체 사용 이력",
     "natural": "천연물",
     "skin": "피부 국소 의약품",
     "cosmetic": "EU 화장품 성분명 일치",
@@ -48,7 +51,7 @@ CATEGORIES = {
     "dermal": "피부 후보 탐색",
 }
 PROFILES = {"loose": "느슨", "standard": "표준", "strict": "엄격"}
-FILTER_VERSION = 3
+FILTER_VERSION = 4
 # Screening cutoffs, applied to the standardised parent used for docking.
 PROFILE_LIMITS = {
     "loose": {"min_logS": -7, "max_sa": 8, "max_ro5": 2},
@@ -90,14 +93,6 @@ def parent(smiles):
 
 def evidence():
     labels = defaultdict(lambda: defaultdict(set))
-    for key in ["ames", "skin_reaction"]:
-        with (SRC / (key + ".tab")).open() as f:
-            for r in csv.DictReader(f, delimiter="\t"):
-                try:
-                    smi = Chem.MolToSmiles(parent(r["Drug"]))
-                except ValueError:
-                    continue
-                labels[smi][key].add(int(r["Y"]))
     with gzip.open(download(CLINTOX, "clintox.csv.gz"), "rt") as f:
         for r in csv.DictReader(f):
             try:
@@ -105,6 +100,7 @@ def evidence():
             except ValueError:
                 continue
             labels[smi]["clinical_failure"].add(int(r["CT_TOX"]))
+            labels[smi]["fda_approved"].add(int(r["FDA_APPROVED"]))
     return labels
 
 
@@ -113,7 +109,11 @@ def clinical_reason(row):
     return "ClinTox 기록 상충" if 0 in values and 1 in values else "ClinTox 독성 표시"
 
 
-def profile_reasons(r, cat, level, filter_version=FILTER_VERSION):
+def profile_reasons(r, cat, level, filter_version=None):
+    if filter_version is None:
+        filter_version = FILTER_VERSION if "assessment" in r else 3
+    if filter_version >= 4:
+        return curation.reasons(r, level)
     if filter_version < 3 and level == "loose":
         return []
     limits = PROFILE_LIMITS[level]
@@ -136,7 +136,9 @@ def profile_reasons(r, cat, level, filter_version=FILTER_VERSION):
     return reasons
 
 
-def filter_description(cat, level, filter_version):
+def filter_description(cat, level, filter_version, route=None):
+    if filter_version >= 4:
+        return curation.description(route or curation.route_for(cat), level)
     if filter_version < 3 and level == "loose":
         return "이 릴리스의 느슨 필터는 모든 구매 확인 화합물을 유지합니다."
     limits = PROFILE_LIMITS[level]
@@ -278,7 +280,9 @@ def diverse(rows):
 
 def curated_order(rows):
     """Balance repeated structural groups, scaffolds and pharmacophore groups in each prefix."""
-    rows = diverse(rows)  # Existing subcluster/centrality order breaks score ties.
+    rows = diverse(rows)
+    if rows and "assessment" in rows[0]:
+        rows.sort(key=curation.priority)
     if not rows:
         return []
     structures = np.array([r["group"] for r in rows])
@@ -316,6 +320,8 @@ def verified_offer(v):
 
 
 def build():
+    import library_toxicity
+    library_toxicity.collect()
     RDLogger.DisableLog("rdApp.*")
     DIR.mkdir(exist_ok=True)
     library_sources.source_records.cache_clear()
@@ -327,16 +333,18 @@ def build():
     for file in ["selleck_verified.jsonl"]:
         for line in (SRC / file).read_text().splitlines():
             v = json.loads(line)
-            if not verified_offer(v):
+            if not verified_offer(v) or not library_sources.fresh(v):
                 dropped["개별 SKU 재고 근거 부족"] += 1
                 continue
             try:
                 check = library_sources.audit_product(v, records)
                 if check["conflict"]:
-                    quarantine[v["sku"]] = check["observations"]
+                    quarantine[library_sources.offer_key(v)] = check["observations"]
                     dropped["공급 구조 충돌 또는 원본 미확인"] += 1
                     continue
                 v.update(check)
+                for field in ("price", "pack", "purity"):
+                    v[field] = v.get(field) or next((o[field] for o in check["observations"] if o.get(field)), None)
                 m = parent(v["smiles"])
             except ValueError as e:
                 dropped[str(e)] += 1
@@ -345,6 +353,10 @@ def build():
             if key not in docs:
                 docs[key] = describe(v, m, clinical)
             r = docs[key]
+            if Chem.MolToSmiles(m) != r["smiles"]:
+                quarantine[library_sources.offer_key(v)] = check["observations"]
+                dropped["동일 키의 표준 구조 불일치"] += 1
+                continue
             r["offers"].append(
                 {
                     k: v.get(k)
@@ -358,7 +370,7 @@ def build():
                         "smiles",
                         "source_sheets",
                         "water",
-                        "observations",
+                        "observations", "price", "pack", "purity",
                     ]
                 }
             )
@@ -382,30 +394,25 @@ def build():
     pains = FilterCatalog(params)
     for r in rows:
         r["tags"].append("dermal")
+        history = []
+        if r["skin_label"]:
+            history.append("피부 국소 의약품 라벨")
+        if r["tox"].get("fda_approved") == [1]:
+            history.append("ClinTox FDA_APPROVED")
+        for offer in r["offers"]:
+            for evidence_row in offer["observations"]:
+                if evidence_row.get("nda"):
+                    history.append("공급사 FDA NDA/ANDA " + evidence_row["nda"])
+        r["human_use"] = list(dict.fromkeys(history))
+        if history:
+            r["tags"].append("human")
         r["interference"] = [
             m.GetDescription()
             for m in pains.GetMatches(Chem.MolFromSmiles(r["smiles"]))
         ]
     hierarchy(rows)
-    positions = {r["id"]: i for i, r in enumerate(rows)}
-    panels = {}
-    for category in CATEGORIES:
-        subset = [r for r in rows if category in r["tags"]]
-        for profile in PROFILES:
-            accepted, excluded = [], []
-            for r in subset:
-                reasons = profile_reasons(r, category, profile)
-                if reasons:
-                    excluded.append([positions[r["id"]], reasons])
-                else:
-                    accepted.append(r)
-            panels[category + "/" + profile] = {
-                "order": [positions[r["id"]] for r in curated_order(accepted)],
-                "excluded": excluded,
-            }
     materials = [
-        "ames.tab",
-        "skin_reaction.tab",
+        *library_toxicity.FILES,
         "clintox.csv.gz",
         "selleck_verified.jsonl",
         "topical_labels.json",
@@ -418,14 +425,21 @@ def build():
     for name in materials:
         with (SRC / name).open("rb") as stream:
             checksums[name] = hashlib.file_digest(stream, "sha256").hexdigest()
+    sources.update(library_toxicity.FILES)
+    models = library_toxicity.annotate(rows, parent, {k: checksums[k] for k in library_toxicity.FILES})
+    for r in rows:
+        r["assessments"] = {route: curation.assess(r, route) for route in curation.ROUTES}
+    panels = curation.freeze(rows, CATEGORIES, PROFILES, curated_order)
     data = {
         "panels": panels,
+        "models": models,
+        "validation": curation.audit(rows, panels),
         "source_audit": 1,
         "quarantine": quarantine,
         "sha256": checksums,
         "rdkit": rdBase.rdkitVersion,
         "filter_version": FILTER_VERSION,
-        "diversity_method": "Morgan r2/2048 + Murcko + Gobbi Pharm2D feature pairs; balanced cluster counts v1",
+        "diversity_method": "Morgan r2/2048 + Murcko + Gobbi Pharm2D feature pairs; grade quotas 80/15/5 + balanced cluster counts v2",
         "procurement": "individual-sku-v1",
         "sources": sources,
         "dropped": dropped,
@@ -477,18 +491,36 @@ def property_reference(version):
 
 
 @lru_cache(maxsize=64)
-def panel(version, cat, profile):
+def panel(version, cat, profile, route=None):
     if cat not in CATEGORIES or profile not in PROFILES:
         raise ValueError("잘못된 패널")
     data = snapshot(version)
     rows = [r for r in data["rows"] if cat in r["tags"]]
-    frozen = data.get("panels", {}).get(cat + "/" + profile)
+    v4 = data.get("filter_version", 1) >= 4
+    key = cat + "/" + profile
+    if v4:
+        route = route or curation.route_for(cat)
+        if route not in curation.ROUTES:
+            raise ValueError("잘못된 적용 경로")
+        key += "/" + route
+    elif route or cat == "human":
+        raise ValueError("v4 이상에서만 지원하는 옵션입니다.")
+    frozen = data.get("panels", {}).get(key)
+    if v4 and frozen is None:
+        raise ValueError("고정된 v4 패널이 없습니다.")
+
+    def entry(index):
+        row = data["rows"][index]
+        if not v4:
+            return row
+        return {**row, "assessment": row["assessments"][route]}
+
     if frozen is not None:
-        accepted = [data["rows"][i] for i in frozen["order"]]
+        accepted = [entry(i) for i in frozen["order"]]
         # Update legacy wording only. Never recompute a frozen selection.
         excluded = []
         for i, flags in frozen["excluded"]:
-            row = data["rows"][i]
+            row = entry(i)
             excluded.append((row, [
                 clinical_reason(row) if flag == "임상 독성 실패 기록" else flag
                 for flag in flags
@@ -513,8 +545,9 @@ def panel(version, cat, profile):
             "before_scaffolds": len({r["scaffold"] for r in rows}),
             "unknown": sum(not r["tox"].get("ames") for r in accepted),
             "filter_description": filter_description(
-                cat, profile, data.get("filter_version", 1)
+                cat, profile, data.get("filter_version", 1), route
             ),
+            "route": route,
             "eligible_groups": len({r["group"] for r in accepted}),
             "eligible_pharm_groups": len(
                 {r.get("pharm_group") for r in accepted} - {None}
@@ -535,8 +568,8 @@ def product_parent(smiles):
 def products(row, conflicts=()):
     result = []
     for offer in row["offers"]:
-        hold = offer.get("sku") in conflicts or product_parent(offer.get("smiles")) != row["smiles"]
-        result.append(dict(offer, review=hold, url="" if hold else offer.get("url", "")))
+        hold = library_sources.quarantined(offer, conflicts) or product_parent(offer.get("smiles")) != row["smiles"]
+        result.append(dict(offer, review=hold, stale=not library_sources.fresh(offer), url="" if hold else offer.get("url", "")))
     return result
 
 
@@ -605,7 +638,45 @@ def structure_svg(smiles):
     return draw.GetDrawingText()
 
 
+def verify_release(version):
+    """Offline audit of a v4 snapshot. Never edit or re-publish historical data."""
+    data = snapshot(version)
+    with (DIR / (version + ".json")).open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest()[:16] != version:
+            raise ValueError("라이브러리 해시 불일치")
+    if data.get("filter_version") != FILTER_VERSION:
+        raise ValueError("v4 라이브러리가 필요합니다.")
+    rows = data["rows"]
+    if len({r["id"] for r in rows}) != len(rows):
+        raise ValueError("화합물 ID 중복")
+    skus = set()
+    for row in rows:
+        if not row["offers"]:
+            raise ValueError("구매 근거 누락")
+        for offer in row["offers"]:
+            key = library_sources.offer_key(offer)
+            if (key in skus or not verified_offer(offer)
+                    or library_sources.quarantined(offer, data["quarantine"])
+                    or product_parent(offer["smiles"]) != row["smiles"]):
+                raise ValueError("제품 근거 불일치 " + key)
+            skus.add(key)
+        for route in curation.ROUTES:
+            if curation.assess(row, route) != row["assessments"][route]:
+                raise ValueError("독성 판정 불일치 " + row["id"])
+    panels = curation.freeze(rows, CATEGORIES, PROFILES, curated_order)
+    if panels != data["panels"] or curation.audit(rows, panels) != data["validation"]:
+        raise ValueError("패널 재현 실패")
+    return {"version": version, "compounds": len(rows), "offers": len(skus),
+            "stale_compounds": sum(not any(library_sources.fresh(o) for o in r["offers"]) for r in rows),
+            "panels": len(panels), "validation": data["validation"]}
+
+
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--verify", action="store_true", help="현재 v4 릴리스를 재학습 없이 검증")
+    if parser.parse_args().verify:
+        print(json.dumps(verify_release((DIR / "current").read_text().strip()), indent=2))
+        raise SystemExit
     DIR.mkdir(parents=True, exist_ok=True)
     with (DIR / ".build.lock").open("a") as lock:
         acquire(lock)

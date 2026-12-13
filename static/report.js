@@ -39,6 +39,10 @@
     get("summary").append(group);
   }
 
+  if (rows.some(r => r.assessment)) {
+    get("sort").add(new Option("구조 검토 등급별 독성 우선 순위", "toxicity"));
+    get("settings").textContent += " · " + (rows.find(r => r.assessment).assessment.route === "dermal" ? "피부 국소" : "전신·경구");
+  }
   const winners = new Map();
   const byRow = new Map();
   for (const r of rows) {
@@ -69,7 +73,7 @@
     const view = selection.views[get("sites").selectedIndex];
     const summary = get("poseSummary");
     summary.hidden = !view;
-    summary.textContent = view ? poseText(view, selection.metrics) : "";
+    summary.textContent = view ? poseText(view, selection.metrics) + (view.legacy ? " · 이전 기록 · 포즈 해시 미기록" : "") : "";
     if (!view) return message(selection.status === "unsearched" ? "아직 탐색하지 않은 화합물입니다." :
       [states[selection.status], selection.detail || "저장된 통과 포즈가 없습니다."].join(" · "));
     if (view.error) return message(view.error);
@@ -95,6 +99,7 @@
     if (warn) detail.className = "warning";
     group.append(term, detail);
     get("facts").append(group);
+    return detail;
   }
   function select(r, tr) {
     selection = r;
@@ -121,8 +126,16 @@
     fact("독성 관련 기록", toxText(r));
     fact("입체구조 검토", stereoText(r), !!r.stereo.unassigned);
     for (const o of r.products) {
-      fact(o.review ? "구매 보류 · 공급 구조 확인 필요" : "공급사 · 재고 기록",
-        [o.name, o.vendor, o.sku, o.checked, o.smiles, ...(o.source_sheets || [])].filter(Boolean).join(" · "), o.review);
+      const detail = fact(o.review ? "구매 보류 · 공급 구조 확인 필요" : "공급사 · 재고 기록",
+        [o.name, o.vendor, o.sku, offerNote(o), o.smiles, ...(o.source_sheets || [])].filter(Boolean).join(" · "), o.review);
+      if (!o.review && o.url?.startsWith("https://")) {
+        const link = document.createElement("a");
+        link.href = o.url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = "제품·재고 재확인";
+        detail.append(" ", link);
+      }
     }
     fact("구조 군집 · 파마코포어 군집", r.group + " · " + (r.pharm_group ?? "미지정"));
     fact("대표 포즈 · 구조 검토", auditText(r), r.warnings.length > 0 || !!r.interference?.length || !!r.standard_exclusions?.length);
@@ -144,6 +157,10 @@
       [r.name, r.cid, ...r.products.flatMap(o => [o.name || "", o.sku])].some(text => String(text).toLowerCase().includes(term)));
     const sort = get("sort").value;
     matches.sort((a, b) => {
+      if (sort === "toxicity") {
+        if (!a.tox_rank || !b.tox_rank) return Number(!a.tox_rank) - Number(!b.tox_rank);
+        return a.tier.localeCompare(b.tier) || a.tox_rank - b.tox_rank;
+      }
       if (sort === "name") return a.name.localeCompare(b.name);
       if (a.energy == null || b.energy == null) return Number(a.energy == null) - Number(b.energy == null);
       return (a.energy - b.energy) * (sort === "desc" ? -1 : 1);
@@ -173,6 +190,11 @@
       };
       const name = tr.insertCell();
       name.append(button);
+      if (r.assessment) {
+        const grade = document.createElement("small");
+        grade.textContent = gradeText(r);
+        name.append(document.createElement("br"), grade);
+      }
       if (r.warnings.length || r.interference?.length) {
         const warning = document.createElement("small");
         warning.className = "warning";

@@ -30,6 +30,10 @@ New runs record the pocket policy and its version. The [exploratory checks](Pock
 
 In the Library, the table keeps the score for the representative pose. When you change **구조 · 포켓** in the viewer, the 3D model and its measurements change together.
 
+In Excel, **동일 포켓·등급 내 순위** ranks accepted compounds within one structure, pocket and identity review tier. CSV keeps the field name `tier_rank`. Re-exporting older runs with several pockets can change rank numbers. Stored scores stay the same.
+
+**이전 기록 · 포즈 해시 미기록** marks a legacy pose without a saved pose checksum. The app checks the receptor, identifiers and score. It leaves the original component overlap unassessed.
+
 ## Compare with the original structure
 
 Expand **원본 구조 확인** after choosing a pocket. In the results, use **원본 구조 검토** to show the original ligand, nearby water or other components. Select a component under **성분별 거리 보기** to zoom in. The spheres show deposited heavy atoms. Distances refer to the closest pair of heavy atoms between the component and the selected pose.

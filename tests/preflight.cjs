@@ -145,3 +145,37 @@ test("Offline report keeps the last selected candidate, clears missing values an
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   assert.deepEqual(errors,[]);
 });
+
+test("Full-panel runs ignore unused sample size and estimates never survive a failed change", async t => {
+  const {page, routes, errors} = await fixture(t);
+  const bodies = [];
+  routes.set("/api/library/estimate", r => {
+    const body = r.request().postDataJSON();
+    bodies.push(body);
+    if (body.exhaustiveness === 9) return r.fulfill({status: 422, json: {detail: "다시 확인하세요."}});
+    return r.fulfill({json:{total: 500, attempts: body.budget}});
+  });
+  await page.goto(base + "/library");
+  await page.evaluate(async () => {
+    panelCount = 500;
+    panelScope = {accession: accession(), passed: 1};
+    $("siteMode").value = "auto";
+    $("strategy").value = "diverse";
+    $("budget").value = "1.5";
+    await estimate();
+  });
+  assert.equal(bodies.length, 0);
+  assert.match(await page.textContent("#estimate"), /정수/);
+  await page.evaluate(async () => {
+    $("budget").value = "";
+    $("strategy").value = "full";
+    await estimate();
+  });
+  assert.equal(bodies.at(-1).budget, 500);
+  assert.ok(await page.isEnabled("#libLaunch"));
+  await page.evaluate(async () => { $("intensity").value = "9"; await estimate(); });
+  assert.ok(await page.isDisabled("#libLaunch"));
+  assert.doesNotMatch(await page.textContent("#estimate"), /500종/);
+  assert.match(await page.textContent("#estimate"), /다시 확인/);
+  assert.deepEqual(errors, []);
+});

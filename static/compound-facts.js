@@ -52,9 +52,46 @@ function stereoText(r) {
   if (review.unassigned) parts.push("생성된 입체배치가 제품과 다를 수 있습니다. 구매 전 확인하세요.");
   return parts.join(" · ");
 }
+const endpointNames = {
+  ames: "Ames", clinical_failure: "ClinTox", herg_karim: "hERG 차단", dili: "간독성",
+  carcinogens_lagunin: "발암성", cytotoxicity: "세포독성 (ATG XTT)",
+  skin_reaction: "피부 감작성 (TDC)", hppt: "피부 감작성 (HPPT)", skin_irritation: "피부 자극성 (GHS)",
+  cyp3a4_veith: "CYP3A4 억제", cyp2d6_veith: "CYP2D6 억제", cyp2c9_veith: "CYP2C9 억제",
+};
+function gradeText(r) {
+  const a = r.assessment;
+  return a ? a.grade + " · " + a.label + (r.tox_rank ? " · 독성 우선 " + r.tox_rank + "위" : "") : "";
+}
+function offerNote(o) {
+  return [o.checked + " UTC 기준", o.stale && "재확인 필요", o.purity && "순도 " + o.purity,
+    o.pack && "포장 " + o.pack, o.price && "가격 " + o.price].filter(Boolean).join(" · ");
+}
 function toxText(r) {
   const assays = { 0: "음성", 1: "양성", "0,1": "상충", "1,0": "상충" };
   const clinical = { 0: "독성 표시 없음", 1: "독성 표시 있음", "0,1": "기록 상충", "1,0": "기록 상충" };
+  const a = r.assessment;
+  if (a) {
+    const measured = [], predicted = [];
+    for (const [key, name] of Object.entries(endpointNames)) {
+      const record = r.tox[key];
+      if (record?.length)
+        measured.push(name + " · " + (key === "clinical_failure" ? clinical : assays)[record]);
+      const p = r.predictions?.[key];
+      if (!p) continue;
+      const state = !p.domain ? (p.warning ? "범위 밖 · 경고 참고" : "범위 밖") :
+        p.high ? "고위험 일치" : p.warning ? "경고" : p.supports_priority ? "경고 미만" : "검증 부족";
+      predicted.push(name + " " + p.rf.toFixed(3) + " / " + p.hgb.toFixed(3) +
+        " · 유사도 " + p.similarity.toFixed(2) + " · " + state);
+    }
+    return [gradeText(r) + " · " + (a.route === "dermal" ? "피부 국소" : "전신·경구"),
+      ...a.exclude, ...a.review, ...a.warnings, ...a.notes,
+      a.uncertain.length && "미평가·범위 밖·검증 부족 · " + a.uncertain.join(", "),
+      r.human_use?.length && "사용 근거 · " + r.human_use.join(", "),
+      "【연결된 시험·분류 기록】", ...(measured.length ? measured : ["미수록"]),
+      ...(r.dilirank || []).map(e => "DILIrank 명칭 일치 · " + e.name + " " + e.id + " " + e.concern),
+      "【모델 예측 RF / HGB】", ...predicted, "모델 " + r.model_version,
+      "인체 안전 확률이 아닙니다. 범위 밖 예측은 등급에서 제외합니다."].filter(Boolean).join("\n");
+  }
   return [
     "Ames (TDC) " + (assays[r.tox.ames] || "미평가"),
     "피부 감작성 (TDC) " + (assays[r.tox.skin_reaction] || "미평가"),

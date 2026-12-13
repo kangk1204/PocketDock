@@ -78,7 +78,9 @@ def main():
     def library():
         data = read_api("library/catalog")
         return (
-            data.get("version") == "a716e4fa4a4a4913" and data.get("compounds") == 6814
+            (data.get("version") == "a716e4fa4a4a4913" and data.get("compounds") == 6814)
+            or (data.get("filter_version") == 4 and data.get("compounds", 0) > 0
+                and data.get("models", {}).get("version") and "human" in data.get("categories", {}))
         )
 
     def target_identity():

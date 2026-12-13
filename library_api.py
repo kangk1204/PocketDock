@@ -19,6 +19,8 @@ import requests
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
+import library_curation as curation
+import library_sources
 import library_runs as runs
 import pocket_policy
 import preflight
@@ -48,10 +50,11 @@ class Batch(BaseModel):
     quality_policy: Literal["standard"] = "standard"
     quality_version: Literal[pocket_policy.VERSION] = pocket_policy.VERSION
     version: str = Field(pattern=r"^[a-f0-9]{16}$")
-    category: Literal["drug", "natural", "skin", "chembl", "cosmetic", "dermal"]
+    category: Literal["drug", "human", "natural", "skin", "chembl", "cosmetic", "dermal"]
+    route: Literal["systemic", "dermal"] | None = None
     profile: Literal["loose", "standard", "strict"]
-    size: int = Field(ge=1, le=5000)
-    budget: int = Field(ge=1, le=5000)
+    size: int = Field(ge=1, le=100000)
+    budget: int = Field(ge=1, le=100000)
     strategy: Literal["full", "hierarchy", "diverse"]
     accession: str = Field(pattern=r"^[A-Z0-9]{6,10}$")
     pocket: int | None = Field(default=None, gt=0)
@@ -66,10 +69,10 @@ def legacy(version):
     return snapshot(version).get("procurement") != "individual-sku-v1"
 
 
-def catalogue(version, category, profile):
+def catalogue(version, category, profile, route=None):
     try:
         require_skus(version)
-        return panel(version, category, profile)
+        return panel(version, category, profile, route)
     except (FileNotFoundError, ValueError) as e:
         raise HTTPException(404, "패널 릴리스를 찾을 수 없습니다.") from e
 
@@ -372,9 +375,15 @@ def register(app, queue, slots, worker=runs.run):
         if not v:
             raise HTTPException(503, "라이브러리에서 연구팀 화합물 목록 ZIP을 열어 주세요.")
         data = require_skus(v)
+        v4 = data.get("filter_version", 1) >= 4
         return {
             "version": v,
-            "categories": CATEGORIES,
+            "categories": {k: title for k, title in CATEGORIES.items() if v4 or k != "human"},
+            "routes": curation.ROUTES if v4 else {},
+            "grades": curation.GRADES if v4 else {},
+            "models": data.get("models"),
+            "validation": data.get("validation", {}),
+            "references": data.get("sources", {}),
             "profiles": PROFILES,
             "compounds": len(data["rows"]),
             "quarantined": len(data.get("quarantine", {})),
@@ -386,7 +395,9 @@ def register(app, queue, slots, worker=runs.run):
                 "openFDA 피부 국소 라벨",
                 "TDC Ames / Skin Reaction",
             ]
-            + (["MoleculeNet ClinTox"] if "clintox" in data.get("sources", {}) else []),
+            + (["MoleculeNet ClinTox"] if "clintox" in data.get("sources", {}) else [])
+            + (["TDC hERG Karim / DILI / Carcinogens / CYP Veith", "FDA DILIrank 2.0 (이름 대조)",
+                "NICEATM HPPT", "ToxCast ATG XTT", "Duy & Srisongkram 2025 (피부 자극성)"] if v4 else []),
         }
 
     @router.get("/panel")
@@ -394,7 +405,7 @@ def register(app, queue, slots, worker=runs.run):
         version: str,
         category: str,
         profile: str,
-        size: int = Query(500, ge=1, le=5000),
+        size: int = Query(500, ge=1, le=100000),
         offset: int = Query(0, ge=0),
         q: str = "",
         excluded: bool = False,
@@ -402,17 +413,26 @@ def register(app, queue, slots, worker=runs.run):
         direction: Literal["asc", "desc"] = "asc",
         limit: int = Query(25, ge=1, le=100),
         export: Literal["xlsx"] | None = None,
+        route: Literal["systemic", "dermal"] | None = None,
+        grade: Literal["A", "B", "C", "U", "D", "E"] | None = None,
+        held: bool = False,
     ):
-        pool, removed, stats = catalogue(version, category, profile)
+        pool, removed, stats = catalogue(version, category, profile, route)
         panelrows = pool[:size]
         key = q.strip().casefold()
         rows = member_list(panelrows, removed, excluded, key, sort, direction)
+        if grade:
+            rows = [r for r in rows if r.get("assessment", {}).get("grade") == grade]
+        if held:
+            if not excluded:
+                raise HTTPException(422, "보류 목록에는 제외 범위를 선택하세요.")
+            rows = [r for r in rows if r.get("assessment") and not r["assessment"]["exclude"]]
         conflicts = runs.quarantine()
         if export:
             content = member_workbook(
                 (preview_item(r, key, conflicts) for r in rows), version=version, category=category,
                 profile=profile, panel_size=len(panelrows), excluded=excluded,
-                query=q.strip(), sort=sort, direction=direction,
+                query=q.strip(), sort=sort, direction=direction, route=stats.get("route"), grade=grade, held=held,
             )
             scope = "excluded" if excluded else "included"
             name = f"PocketDock-{category}-{profile}-{scope}-{len(rows)}.xlsx"
@@ -421,6 +441,9 @@ def register(app, queue, slots, worker=runs.run):
         return dict(
             **stats,
             panel=len(panelrows),
+            panel_grades=Counter(r["assessment"]["grade"] for r in panelrows if "assessment" in r),
+            stale_count=sum(not any(library_sources.fresh(o) for o in r["offers"]) for r in panelrows),
+            held_count=sum("assessment" in r and not r["assessment"]["exclude"] for r, _ in removed),
             panel_scaffolds=len({r["scaffold"] for r in panelrows}),
             panel_pharm_groups=len({r.get("pharm_group") for r in panelrows} - {None}),
             panel_without_pharm=sum(r.get("pharm_group") is None for r in panelrows),
@@ -443,11 +466,14 @@ def register(app, queue, slots, worker=runs.run):
         )
 
     @router.post("/stock/{version}/{cid}/{sku}")
-    def stock(version: str, cid: str, sku: str):
+    def stock(version: str, cid: str, sku: str, vendor: str | None = None):
         require_skus(version)
         row = compound_index(version).get(cid)
         offers = products(row, runs.quarantine()) if row else []
-        offer = next((o for o in offers if o["sku"] == sku), None)
+        matches = [o for o in offers if o["sku"] == sku and (vendor is None or vendor == o["vendor"])]
+        if len(matches) > 1:
+            raise HTTPException(409, "제품번호와 공급사를 함께 지정하세요.")
+        offer = matches[0] if matches else None
         if not offer:
             raise HTTPException(404, "해당 구조에 연결된 제품이 없습니다.")
         if offer["review"]:
@@ -457,18 +483,28 @@ def register(app, queue, slots, worker=runs.run):
             "confirmed": bool(proof),
             "checked": proof["checked"] if proof else None,
             "evidence": proof["evidence"] if proof else None,
+            "purity": proof.get("purity") if proof else None,
         }
+
+    def new_members(p):
+        catalogue(p["version"], p["category"], p["profile"], p.get("route"))
+        eligible = runs.members(p)
+        conflicts = runs.quarantine()
+        if any(library_sources.quarantined(o, conflicts) for r in eligible for o in r["offers"]):
+            raise HTTPException(422, "공급 구조 충돌이 있는 이전 패널입니다. 새 릴리스를 선택하세요.")
+        if any("assessment" in r and not any(library_sources.fresh(o) for o in r["offers"]) for r in eligible):
+            raise HTTPException(409, "재고 확인 후 30일이 지났습니다. 재고 자료를 갱신하고 라이브러리를 다시 생성하세요.")
+        return eligible
 
     @router.post("/estimate")
     def estimate(req: Batch):
         p = req.model_dump(exclude={"request_id"})
-        catalogue(p["version"], p["category"], p["profile"])
         p["cpu"] = queue.preferences.threads()
+        rs = new_members(p)
         if p["pocket"] is None:
             preflight.require_pass(preflight.coverage(p["accession"]))
         else:
             catalog_check(runs.site_row(p["accession"], p["pocket"]))
-        rs = runs.members(p)
         n = len(rs) if p["strategy"] == "full" else min(len(rs), p["budget"])
         with runs.database() as db:
             samples = sorted(runs.comparable_times(db, p))
@@ -489,6 +525,8 @@ def register(app, queue, slots, worker=runs.run):
     @router.post("/runs", status_code=202)
     def create(req: Batch):
         p = req.model_dump(exclude={"request_id", "smart"})
+        if req.route is None:
+            p.pop("route", None)
         if req.smart:
             p["smart"] = True
         job = req.request_id.hex
@@ -507,11 +545,7 @@ def register(app, queue, slots, worker=runs.run):
                     raise HTTPException(409, "요청 번호가 다른 작업에 사용되었습니다.")
                 return {"id": job}
         p["cpu"] = queue.preferences.threads()
-        catalogue(p["version"], p["category"], p["profile"])
-        eligible = runs.members(p)
-        conflicts = runs.quarantine()
-        if any(o["sku"] in conflicts for r in eligible for o in r["offers"]):
-            raise HTTPException(422, "공급 구조 충돌이 있는 이전 패널입니다. 새 릴리스를 선택하세요.")
+        eligible = new_members(p)
         if not eligible:
             raise HTTPException(422, "필터를 통과한 구매 가능 화합물이 없습니다.")
         if (
@@ -688,9 +722,11 @@ def register(app, queue, slots, worker=runs.run):
         job: uuid.UUID, offset: int = Query(0, ge=0), scaffolds: bool = False,
         tier: Literal["matched", "review", "quarantined"] | None = None,
         pocket: int | None = Query(default=None, gt=0),
+        toxicity: bool = False,
     ):
         require(job)
         rs = runs.result_rows(job.hex)
+        has_toxicity = any(r.get("assessment") for r in rs)
         sites = {r["result_pocket"]: r["result_structure"] for r in rs if r["result_pocket"]}
         if pocket is not None:
             rs = [r for r in rs if r["result_pocket"] == pocket]
@@ -705,9 +741,12 @@ def register(app, queue, slots, worker=runs.run):
                     leaders.append(r)
                     seen.add(key)
             rs = leaders
-        if len(sites) > 1 and pocket is None:
+        if toxicity:
+            rs = sorted((r for r in rs if r.get("tox_rank")),
+                        key=lambda r: (r["result_structure"] or "", r["result_pocket"] or 0, r["tier"], r["tox_rank"]))
+        elif len(sites) > 1 and pocket is None:
             rs = sorted(rs, key=lambda r: (r["name"].casefold(), r["cid"]))
-        return {"count": len(rs), "items": rs[offset : offset + 40], "sites": sites}
+        return {"count": len(rs), "items": rs[offset : offset + 40], "sites": sites, "has_toxicity": has_toxicity}
 
     @router.get("/runs/{job}/results.csv")
     def export(job: uuid.UUID):
@@ -758,6 +797,7 @@ def register(app, queue, slots, worker=runs.run):
             if not site:
                 runs.check_fixed_site(req, meta)
             pose = r["pose"]
+            candidate = None
             if pocket is not None and pocket != selected:
                 candidate = next((c for c in (site or {}).get("candidates", []) if c["id"] == pocket), None)
                 if not candidate:
@@ -770,11 +810,13 @@ def register(app, queue, slots, worker=runs.run):
             protein = runs.saved_protein(directory, site)
             selection = (site or meta["geometry"])["selection"]
             sdf = runs.checked_pose(metrics, site, pose, cid, selected, energy)
+            legacy = candidate is not None and runs.validate_alternative(
+                site, candidate, protein, job.hex, cid, r["pose"])
             context = runs.pose_context(protein, selection, pose, metrics, site, meta)
         except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
             raise HTTPException(409, "저장된 수용체 또는 포즈를 검증할 수 없습니다.") from exc
         return {"protein": protein, "selection": selection, "pose": pose, "pose_sdf": sdf,
-                "receptor_context": context}
+                "receptor_context": context, "legacy": legacy}
 
     app.include_router(router)
     return dispatch, create, recommended

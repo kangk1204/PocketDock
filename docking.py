@@ -133,6 +133,17 @@ def state(folder, status, step, **more):
     tmp.replace(path)
 
 
+def _checked_ligand(mol):
+    if mol.HasQuery() or any(a.GetAtomicNum() == 0 for a in mol.GetAtoms()):
+        raise ValueError("와일드카드나 검색 조건 대신 실제 원자와 결합을 입력하세요.")
+    if mol.GetNumConformers() and mol.GetConformer().Is3D():
+        coords = mol.GetConformer().GetPositions()
+        positions = {tuple(coords[a.GetIdx()]) for a in mol.GetAtoms() if a.GetAtomicNum() > 1}
+        if len(positions) != mol.GetNumHeavyAtoms():
+            raise ValueError("3D 좌표가 같은 중원자가 있습니다. SDF 파일을 확인하세요.")
+    return mol
+
+
 def parse_smiles(text):
     text = text.strip()
     if not text or not text.isascii() or not text.isprintable() or re.search(r"\s", text):
@@ -144,7 +155,7 @@ def parse_smiles(text):
     if (mol is None or not 2 <= mol.GetNumHeavyAtoms() <= 128
             or len(Chem.GetMolFrags(mol)) != 1 or not any(a.GetAtomicNum() == 6 for a in mol.GetAtoms())):
         raise ValueError("단일 유기 소분자의 SMILES를 확인하세요 (중원자 2–128개).")
-    return mol
+    return _checked_ligand(mol)
 
 
 def parse_sdf(text):
@@ -163,7 +174,7 @@ def parse_sdf(text):
             or len(Chem.GetMolFrags(mol)) != 1 or not any(a.GetAtomicNum() == 6 for a in mol.GetAtoms())
             or not np.isfinite(mol.GetConformer().GetPositions()).all()):
         raise ValueError("SDF 구조와 좌표를 확인하세요. 유기 소분자 한 개만 지원합니다.")
-    return mol
+    return _checked_ligand(mol)
 
 
 def prepare_ligand(payload, folder):

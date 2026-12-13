@@ -13,6 +13,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from library_catalog import CATEGORIES, PROFILES
+from library_curation import ROUTES, LABELS
 from library_search import reportable_replay
 from runtime_paths import VERSION
 from receptor_context import columns as context_columns
@@ -46,7 +47,49 @@ def append_row(sheet, values):
     sheet.append(cells)
 
 
-def member_workbook(rows, *, version, category, profile, panel_size, excluded, query, sort, direction):
+CURATION_HEADERS = [
+    "적용 경로", "독성 등급", "독성 우선 순위", "독성 검토 사유", "적용 범위 밖·자료 부족",
+    "물성·구조 참고", "인체 사용 근거", "DILIrank 2.0 명칭 대조", "모델 버전",
+    "재고 상태", "순도", "포장", "가격",
+    *[label + " · 기록" for label in LABELS],
+    *[label + " · RF / HGB / 유사도 / 상태" for k, label in LABELS.items() if k != "clinical_failure"],
+]
+
+
+def curation_values(row, offer):
+    a = row.get("assessment") or {}
+    flags = [msg for k in ("exclude", "review", "warnings") for msg in a.get(k, [])]
+    predictions, evidence = [], []
+    for key in LABELS:
+        measured = row.get("tox", {}).get(key, [])
+        states = {(0,): "음성", (1,): "양성"}
+        if key == "clinical_failure":
+            states = {(0,): "표시 없음", (1,): "독성 표시"}
+        evidence.append(states.get(tuple(measured), "상충" if measured else "미수록"))
+        if key == "clinical_failure":
+            continue
+        pred = row.get("predictions", {}).get(key)
+        if pred:
+            if not pred["domain"]:
+                status = "범위 밖 · 경고 참고" if pred["warning"] else "범위 밖"
+            elif pred["high"] or pred["warning"]:
+                status = "고위험 일치" if pred["high"] else "경고"
+            else:
+                status = "경고 미만" if pred.get("supports_priority") else "검증 부족"
+            predictions.append(f"{pred['rf']:.3f} / {pred['hgb']:.3f} / {pred['similarity']:.3f} / {status}")
+        else:
+            predictions.append("기록 참조" if measured else "미산출")
+    return [
+        ROUTES.get(a.get("route")), a.get("grade"), row.get("tox_rank"), " / ".join(flags),
+        " / ".join(a.get("uncertain", [])), " / ".join(a.get("notes", [])), " / ".join(row.get("human_use", [])),
+        " / ".join(f"{e['id']} {e['concern']}" for e in row.get("dilirank", [])), row.get("model_version"),
+        "구매 보류" if offer["review"] else "재확인 필요" if offer.get("stale") else "확인일 기준",
+        offer.get("purity"), offer.get("pack"), offer.get("price"), *evidence, *predictions,
+    ]
+
+
+def member_workbook(rows, *, version, category, profile, panel_size, excluded, query, sort, direction,
+                    route=None, grade=None, held=False):
     """One row per displayed compound, including the product matched by the search."""
     book = Workbook()
     sheet = book.active
@@ -54,7 +97,7 @@ def member_workbook(rows, *, version, category, profile, panel_size, excluded, q
     headers = [
         "화합물", "공급사", "SKU", "재고 기준일", "SA", "예측 logS", "약물 유사도 QED",
         "판정", "제외 사유", "제품명", "제품 확인", "제품 URL", "InChIKey", "SMILES",
-        "분자량", "cLogP", "TPSA", "회전결합", "구조 군집", "파마코포어 군집",
+        "분자량", "cLogP", "TPSA", "회전결합", "구조 군집", "파마코포어 군집", *CURATION_HEADERS,
     ]
     append_row(sheet, headers)
     for row in rows:
@@ -67,11 +110,12 @@ def member_workbook(rows, *, version, category, profile, panel_size, excluded, q
                 pass  # Keep the original text for older catalogues.
         append_row(sheet, [
             row["name"], offer["vendor"], offer["sku"], checked,
-            row.get("sa"), row.get("logS"), row.get("qed"), "제외" if excluded else "포함",
+            row.get("sa"), row.get("logS"), row.get("qed"),
+            ("보류" if row.get("assessment") and not row["assessment"]["exclude"] else "제외") if excluded else "포함",
             ", ".join(row.get("reasons") or []), offer.get("name"),
             "구매 보류" if offer["review"] else "표준화 구조 일치", offer.get("url"),
             row["id"], row["smiles"], row.get("mw"), row.get("logP"), row.get("tpsa"),
-            row.get("rot"), row.get("group"), row.get("pharm_group"),
+            row.get("rot"), row.get("group"), row.get("pharm_group"), *curation_values(row, offer),
         ])
     sheet.freeze_panes = "B2"
     sheet.auto_filter.ref = sheet.dimensions
@@ -80,15 +124,18 @@ def member_workbook(rows, *, version, category, profile, panel_size, excluded, q
              "sa": "SA", "logS": "예측 logS", "qed": "약물 유사도 QED", "decision": "판정"}
     order = "기본 순서" if sort == "default" else names[sort] + (" 오름차순" if direction == "asc" else " 내림차순")
     for pair in [
-        ("항목", "내용"), ("목록", "제외된 화합물" if excluded else "포함된 화합물"),
+        ("항목", "내용"), ("목록", "보류" if held else "보류·제외" if excluded else "포함된 화합물"),
+        ("적용 경로", ROUTES.get(route)), ("등급 필터", grade or "전체"),
         ("저장한 화합물 수", sheet.max_row - 1), ("카테고리", CATEGORIES[category]),
         ("필터 강도", PROFILES[profile]), ("선택 패널 크기", panel_size),
         ("검색어", query or "전체"), ("정렬", order), ("라이브러리 버전", version),
+        ("등급 해석", "A·B 우선, C 검토, U 근거 부족, D 고위험 예측, E 확인된 우려. 실험·분류 기록과 예측값을 구분하세요."),
+        ("예측값", "RF 및 HGB의 보정 예측값, 가장 유사한 학습 구조와의 유사도, 경고 상태입니다. 인체 안전 확률이 아닙니다."),
         ("제품 정보", "화면에서 선택된 제품을 화합물당 하나씩 표시합니다. 재고는 확인일 기준입니다."),
         ("빈칸", "값이 없거나 해당하지 않는 항목입니다."),
     ]:
         append_row(info, pair)
-    widths = [38, 20, 16, 16, 10, 14, 19, 10, 40, 36, 22, 46, 34, 52, 13, 12, 12, 12, 14, 21]
+    widths = [38, 20, 16, 16, 10, 14, 19, 10, 40, 36, 22, 46, 34, 52, 13, 12, 12, 12, 14, 21] + [34] * len(CURATION_HEADERS)
     for tab, sizes in ((sheet, widths), (info, [22, 86])):
         for i, width in enumerate(sizes, 1):
             tab.column_dimensions[get_column_letter(i)].width = width
@@ -197,9 +244,9 @@ def result_workbook(run, rows):
         "미지정 입체 요소 수",
         "ChEMBL 36 동일 InChIKey",
         "도킹 입력 SMILES", "대표 포즈 InChIKey", "대표 포즈 SMILES",
-        "구조 검토 등급", "등급 내 순위", "확인 사항", "PAINS 간섭 경고", "수용해도 원본별 기록", "공급사 수용해도 출처 버전", "동일 포켓 순위", "제품 검토", "포즈 보관 범위",
+        "구조 검토 등급", "동일 포켓·등급 내 순위", "확인 사항", "PAINS 간섭 경고", "수용해도 원본별 기록", "공급사 수용해도 출처 버전", "동일 포켓 순위", "제품 검토", "포즈 보관 범위",
         "입력 중원자 수", "Vina LE", "동일 포켓 비교 수", "동일 포켓 평균", "동일 포켓 표준편차", "동일 포켓 상대 점수", "표준 필터 제외 사유",
-        "대표 포즈 검토", "기준 리간드", "겹침 성분",
+        "대표 포즈 검토", "기준 리간드", "겹침 성분", *CURATION_HEADERS,
     ]
     append_row(results, headers)
     comparisons = book.create_sheet("구조·포켓 비교")
@@ -219,7 +266,7 @@ def result_workbook(run, rows):
         comparisons.column_dimensions[get_column_letter(i)].width = width
     comparisons.freeze_panes = "C2"
     products = book.create_sheet("공급사별 제품")
-    append_row(products, ["화합물 ID", "화합물", "제품명", "공급사", "SKU", "구조 확인", "URL", "공급 구조 SMILES", "재고 기준일", "근거 자료"])
+    append_row(products, ["화합물 ID", "화합물", "제품명", "공급사", "SKU", "구조 확인", "URL", "공급 구조 SMILES", "재고 기준일", "근거 자료", "재고 상태", "순도", "포장", "가격"])
     excluded = book.create_sheet("제외 사유")
     append_row(excluded, ["화합물 ID", "화합물", "상태", "선택 단계", "사유"])
     counts = Counter()
@@ -251,7 +298,8 @@ def result_workbook(run, rows):
         for product in r["products"]:
             append_row(products, [r["cid"], r["name"], product.get("name"), product.get("vendor"),
                        product.get("sku"), "구매 보류" if product["review"] else "표준화 구조 일치",
-                       product["url"], product.get("smiles"), product.get("checked"), ", ".join(product.get("source_sheets", []))])
+                       product["url"], product.get("smiles"), product.get("checked"), ", ".join(product.get("source_sheets", [])),
+                       "재확인 필요" if product.get("stale") else "확인일 기준", product.get("purity"), product.get("pack"), product.get("price")])
         if r["status"] not in ("accepted", "unsearched") or r["tier"] == "quarantined":
             append_row(excluded, [r["cid"], r["name"], STATES[r["status"]], r["stage"], r["detail"] or ", ".join(r["warnings"])])
         offer = r["offer"]
@@ -313,6 +361,7 @@ def result_workbook(run, rows):
                 r["water_version"], r["pocket_rank"], "구매 보류" if offer["review"] else "표준화 구조 일치", r["view_note"],
                 r["heavy_atoms"], r["vina_le"], r["site_n"], r["site_mean"], r["site_sd"], r["site_z"],
                 " / ".join(r["standard_exclusions"]), *context_columns(r.get("receptor_context")),
+                *curation_values(r, offer),
             ],
         )
     review.auto_filter.ref = review.dimensions
@@ -367,6 +416,8 @@ def result_workbook(run, rows):
         ("공통 포켓 방법", fixed.get("method")),
         ("공통 포켓 이름", fixed.get("label")),
         ("라이브러리", CATEGORIES[req["category"]]),
+        ("적용 경로", ROUTES.get(req.get("route") or ((rows[0].get("assessment") or {}).get("route") if rows else None))),
+        ("독성 모델 버전", rows[0].get("model_version") if rows else None),
         ("필터 강도", PROFILES[req["profile"]]),
         *([("탐색 재평가", summary)] if (summary := replay_summary(run)) else []),
         ("라이브러리 버전", req["version"]),
@@ -379,7 +430,7 @@ def result_workbook(run, rows):
         ("Vina CPU 수", req.get("cpu", 2)),
         ("패널 화합물 수", len(rows)),
         ("구조 검토 등급", "입력과 대표 포즈의 구조 식별자를 대조합니다. 실제 제품의 입체구조를 보증하지 않습니다."),
-        ("등급 내 순위", "여러 포켓이 섞일 수 있습니다. 격리 제품을 제외한 품질 통과 결과를 등급별로 나눈 뒤 Vina 점수 오름차순, 동점은 화합물 ID 순입니다."),
+        ("동일 포켓·등급 내 순위", "같은 구조와 포켓에서 품질을 통과한 결과를 검토 등급별로 나눕니다. 격리 제품은 제외합니다. Vina 점수 오름차순, 동점은 화합물 ID 순입니다."),
         ("미지정 입체정보", "생성된 입체배치는 제품과 다를 수 있습니다. 구매 전 확인하세요."),
         ("PAINS", "분석 간섭 가능성을 알리는 구조 경고입니다."),
         ("공급사 수용해도", "0은 원문 표기입니다. 미기재 또는 N/A와 구별하며 실측 여부는 별도 확인하세요."),
@@ -433,6 +484,8 @@ def result_workbook(run, rows):
         ("표준 필터 제외 사유", "느슨한 필터로 포함된 화합물이 같은 라이브러리 버전의 표준 필터에서 제외되는 이유입니다."),
         ("구매 보류", "공급 구조와 입력 구조가 다르거나 확인되지 않았습니다."),
         ("예측 물성", "logS는 예측 수용해도, QED는 약물 유사도, SA는 합성 난이도입니다."),
+        ("독성 우선 순위", "같은 구조·포켓·구조 검토 등급에서 독성 등급, 인체 사용 이력, 물성·구조 참고 수, Vina 순입니다."),
+        ("예측 모델", "RF와 HGB의 보정 예측값, 학습 구조와의 최대 Tanimoto 유사도, 경고 상태입니다. 인체 안전 확률이 아닙니다."),
         ("독성 미평가", "시험 결과가 없으면 안전성을 판단할 수 없습니다."),
     ]:
         append_row(guide, pair)

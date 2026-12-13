@@ -482,7 +482,7 @@ async function choosePocket(index) {
     $("metricLabel").textContent = observed ? "관찰 리간드" : "HOTPocket 점수";
     $("mScore").textContent = observed
       ? row.label
-      : Number(row.score).toFixed(3);
+      : Number.isFinite(row.score) ? row.score.toFixed(3) : "미기록";
     $("method").textContent = row.method === "prank" ? "P2Rank" : row.method;
     $("pocketDetails").replaceChildren(
       el(
@@ -494,7 +494,7 @@ async function choosePocket(index) {
     );
     if (row.kind === "AF2")
       $("pocketDetails").append(
-        el("div", "평균 pLDDT " + Number(row.confidence).toFixed(1)),
+        el("div", "평균 pLDDT " + (Number.isFinite(row.confidence) ? row.confidence.toFixed(1) : "미기록")),
       );
     renderStructure();
     updateLaunch();
@@ -551,7 +551,7 @@ async function chooseStructure(index, savedPocket) {
       const label =
         r.method === "BioLiP2"
           ? "실험 · " + r.label
-          : method + " · " + Number(r.score).toFixed(3);
+          : method + " · " + (Number.isFinite(r.score) ? r.score.toFixed(3) : "미기록");
       $("pocket").add(new Option(i + 1 + " · " + label, i));
     });
     $("pocket").disabled = false;

@@ -19,6 +19,17 @@ def check(root):
         import evaluation_worker
         from execution_settings import Preferences
         import screening
+        import library_toxicity
+        from docking import parse_smiles
+
+        if not library_toxicity.FILES or parse_smiles("CCO").GetNumHeavyAtoms() != 3:
+            raise RuntimeError("Missing library or ligand support")
+        try:
+            parse_smiles("C*O")
+        except ValueError:
+            pass
+        else:
+            raise RuntimeError("Ambiguous ligand was accepted")
         import structures
 
         if Preferences().threads(8) != 4:

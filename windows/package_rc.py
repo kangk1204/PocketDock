@@ -85,6 +85,7 @@ def build():
                 "tools/af2_v1_anchors.tsv", "tools/Vina-LICENSE",
                 "README.md", "README.ko.md", "docs/Results.md", "docs/Reference-KO.md",
                 "docs/cluster-audit.md", "docs/Release-Notes.md",
+                "docs/Pocket-validation.md", "docs/curation-v4-validation.md",
                 "docs/QuickStart-EN.pdf", "docs/QuickStart-KO.pdf",
             ):
                 archive.write(ROOT / rel, rel)

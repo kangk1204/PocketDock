@@ -78,6 +78,9 @@ def report_data(run, rows):
                 key = source["protein_sha256"] if source else "structure"
                 if key not in proteins:
                     proteins[key] = runs.saved_protein(directory, source)
+                if not winner:
+                    view["legacy"] = runs.validate_alternative(
+                        source, candidate, proteins[key], run["id"], cid, poses[cid])
                 site_id = f"{key}-{pocket}"
                 selection = geometry["selection"]
                 if site_id in sites and sites[site_id]["selection"] != selection:
@@ -88,6 +91,8 @@ def report_data(run, rows):
                 view["receptor_context"] = row.get("receptor_context") if winner else runs.pose_context(
                     proteins[key], source["selection"], source["pose"], {}, source, site)
             except (OSError, KeyError, ValueError, TypeError, AttributeError):
+                view.pop("sdf", None)
+                view.pop("site", None)
                 view["error"] = "저장된 좌표 또는 원자 매핑을 확인할 수 없습니다."
     return {
         "rows": items,

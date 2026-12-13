@@ -525,6 +525,8 @@ test("Startup and calculation use distinct states while the next panel waits", a
   assert.match(await row.innerText(), /준비 24초/);
   assert.doesNotMatch(await row.innerText(), /실행 대기|계산 중|CPU 6개/);
   assert.match(await panel.locator(".eval-summary").innerText(), /준비 중 1건 · 대기 1건/);
+  // The queue and the selected job load independently after reopening a tab.
+  await panel.locator("#progressStep").getByText(/90초/).waitFor();
   assert.match(await panel.locator("#progressStep").innerText(), /90초/);
   assert.equal(await panel.locator(".eval-item").nth(1).locator(".eval-cancel").count(), 1);
   Object.assign(active, {starting:false, step:"도킹 중", phase:"dock"});
@@ -749,4 +751,45 @@ test("A failed or superseded filter cannot display an earlier compound or pose",
   await oldResponse;
   assert.equal(await page.textContent("#resultRows button"),"New compound");
   assert.deepEqual(errors,[]);
+});
+
+test("v4 route and held-grade browsing preserve the selected panel", async t => {
+  const {page, responses, errors} = await fixture(t);
+  const version = "b".repeat(16);
+  const queries = [];
+  responses.set("/api/library/build-status", route => route.fulfill({json:{stage:"ready", version}}));
+  responses.set("/api/library/catalog", route => route.fulfill({json:{
+    version, compounds:6814, filter_version:4,
+    categories:{drug:"Drug-like",dermal:"피부 후보 탐색"}, profiles:{loose:"느슨",standard:"표준"},
+    routes:{systemic:"전신·경구",dermal:"피부 국소"}, grades:{A:"우선 후보",D:"고위험 예측"},
+    models:{version:"v4", model:"RF+HGB", endpoints:{}, high:.8, domain:.3},
+  }}));
+  responses.set("/api/library/panel", route => {
+    const params = new URL(route.request().url()).searchParams;
+    queries.push(params);
+    return route.fulfill({json:{
+      total:6814,eligible:5500,panel:Math.min(5500,+params.get("size")),panel_scaffolds:250,
+      groups:[1], reasons:{}, unknown:30, route:params.get("route"), filter_description:params.get("route"),
+      panel_grades:{A:10}, held_count:3, stale_count:0, matches:0, items:[],
+    }});
+  });
+  await page.goto(base + "/library");
+  await page.locator("#gradeCounts span").first().waitFor();
+  assert.equal(await page.inputValue("#profile"), "standard");
+  await page.selectOption("#category", "dermal");
+  await page.waitForFunction(() => document.querySelector("#thresholds").textContent === "dermal");
+  assert.equal(await page.inputValue("#route"), "dermal");
+  await page.selectOption("#size", {label:"적격 후보 전체"});
+  await page.waitForFunction(() => document.querySelector("#panelCount").textContent.replace(/,/g,"") === "5500종");
+  await page.locator('[data-pane="members"]').click();
+  await page.selectOption("#membership", "held");
+  const response = page.waitForResponse(r => r.url().includes("grade=D"));
+  await page.selectOption("#toxFilter", "D");
+  await response;
+  const query = queries.at(-1);
+  assert.equal(query.get("route"), "dermal");
+  assert.equal(query.get("held"), "true");
+  assert.equal(query.get("excluded"), "true");
+  assert.equal(query.get("size"), "6814");
+  assert.deepEqual(errors, []);
 });

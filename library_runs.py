@@ -23,6 +23,8 @@ from rdkit import Chem
 from catalog import DATA, connect
 from docking import dock_site, pose_energies, prepare_ligand, prepare_receptor, vina_percent
 from interactions import contact_report
+from library_sources import quarantined
+from library_curation import priority
 from library_catalog import (
     DIR,
     compound_index,
@@ -125,7 +127,7 @@ def getjob(job):
 
 
 def members(req):
-    items = panel(req["version"], req["category"], req["profile"])[0][: req["size"]]
+    items = panel(req["version"], req["category"], req["profile"], req.get("route"))[0][: req["size"]]
     return [r for r in items if req.get("group") is None or r["group"] == req["group"]]
 
 
@@ -276,11 +278,38 @@ def validate_representative(req, metrics, cid, energy):
     if type(energy) not in (float, int) or not math.isfinite(energy):
         raise ValueError("대표 포즈의 점수를 확인할 수 없습니다.")
     if site.get("candidates"):
+        ids = [c["id"] for c in site["candidates"]]
+        if len(ids) != len(set(ids)):
+            raise ValueError("동일 포켓이 후보 목록에 중복되어 있습니다.")
         winners = [c for c in site["candidates"] if c["id"] == site["pocket"]]
         if (len(winners) != 1 or winners[0]["energy"] != energy
                 or winners[0]["sid"].lower() != site["structure"].lower()):
             raise ValueError("대표 포즈와 후보 목록이 일치하지 않습니다.")
     return site["pocket"] if automatic else req["pocket"]
+
+
+def archive_digest(view):
+    return hashlib.sha256(json.dumps(view, sort_keys=True).encode()).hexdigest()
+
+
+def validate_alternative(view, candidate, protein, job, cid, representative):
+    """Check archive binding after checked_pose and saved_protein. Return True for legacy views."""
+    if "archive_sha256" in candidate or "job" in view:
+        if (view.get("job") != job or view.get("sid") != candidate.get("sid")
+                or candidate.get("archive_sha256") != archive_digest(view)):
+            raise ValueError("비교 포즈가 이 실행의 저장 기록과 다릅니다.")
+    if all(field in view for field in ("pocket", "cid", "pose_sha256")):
+        return False
+    # Early snapshots only stored a receptor digest, residues and SDF keyed by pocket.
+    # The PDB header and the representative's exact pose key must both agree.
+    key = pose_identity(view["pose"])[0]
+    if (set(view) != {"protein_sha256", "selection", "pose"}
+            or not protein.startswith("HEADER") or not candidate.get("sid")
+            or protein.splitlines()[0][62:66].strip().upper() != candidate["sid"].upper()
+            or not key or key != pose_identity(representative)[0]
+            or key.split("-")[0] != cid.split("-")[0]):
+        raise ValueError("이전 비교 포즈의 구조 또는 화합물을 확인할 수 없습니다.")
+    return True
 
 
 def checked_pose(metrics, source, pose, cid, pocket, energy=None):
@@ -338,12 +367,13 @@ def store_representative(folder, work, manifest, cid):
             pid = candidate["id"]
             v = read_candidate(work, manifest["accession"], candidate)
             views[str(pid)] = {
-                "cid": cid, "pocket": pid,
+                "job": folder.name, "sid": candidate.get("sid"), "cid": cid, "pocket": pid,
                 "pose_sha256": hashlib.sha256(v["pose"].encode()).hexdigest(),
                 "protein_sha256": store_protein(folder, v["structure"].encode()),
                 "selection": v["selection"],
                 "pose": v["pose"],
             }
+            candidate["archive_sha256"] = archive_digest(views[str(pid)])
         with NamedTemporaryFile("w", dir=folder, delete=False) as stream:
             json.dump(views, stream)
         Path(stream.name).replace(path)
@@ -461,7 +491,7 @@ def _run(job):
                         except (ValueError, KeyError, TypeError, AttributeError):
                             # Never promote a damaged cache entry to a new run.
                             saved = None
-                isolated = any(o["sku"] in conflicts for o in r["offers"])
+                isolated = any(quarantined(o, conflicts) for o in r["offers"])
                 if isolated:
                     status, val, detail, metrics, pose = "excluded", None, "공급 구조 격리", None, None
                 elif saved:
@@ -604,6 +634,7 @@ def validated(req):
                 and p.get("cpu", 2) == req.get("cpu", 2)
                 and p["strategy"] == "full"
                 and p["size"] == 500
+                and p.get("route") == req.get("route")
                 and p.get("group") is None
                 and all(
                     req[k] == p[k]
@@ -830,6 +861,8 @@ def pose_context(protein, selection, pose, metrics, site, metadata):
     """Only annotate archived poses that can be tied to both original files."""
     verified = (site or metadata).get("protein_sha256") and (
         (site or {}).get("pose_sha256") or metrics.get("pose_sha256"))
+    if site and "pocket" not in site:
+        return describe(None, None, {})
     row = metadata.get("pocket", {})
     if site:
         row = next((c for c in metadata.get("candidates", []) if c["id"] == site["pocket"]), None)
@@ -845,8 +878,10 @@ def result_rows(job, *, annotate=False):
     # Use the original panel's frozen exclusion reasons, never the current catalog.
     standard = {}
     if req.get("profile") == "loose":
-        standard = {item["id"]: reasons for item, reasons in
-                    panel(req["version"], req["category"], "standard")[1]}
+        args = (req["version"], req["category"], "standard")
+        if req.get("route"):
+            args += (req["route"],)
+        standard = {item["id"]: reasons for item, reasons in panel(*args)[1]}
     version = req["version"]
     reference = property_reference(version)
     supplement = compound_index(reference) if reference and reference != version else {}
@@ -897,7 +932,7 @@ def result_rows(job, *, annotate=False):
         source_row = source_index.get(result["cid"])
         if source_row and source_row["smiles"] == r["smiles"] and not offer.get("observations"):
             for product in source_row.get("offers", []):
-                if (product.get("sku") == offer.get("sku") and product.get("observations")
+                if (product.get("vendor") == offer.get("vendor") and product.get("sku") == offer.get("sku") and product.get("observations")
                         and product["smiles"] == offer.get("smiles")):
                     offer = {**offer, "water": product["water"], "observations": product["observations"]}
                     water_version = current
@@ -906,7 +941,7 @@ def result_rows(job, *, annotate=False):
         pose = result.pop("pose", None)
         key, smiles = pose_identity(pose)
         flags = []
-        isolated = any(o.get("sku") in conflicts for o in r["offers"])
+        isolated = any(quarantined(o, conflicts) for o in r["offers"])
         if isolated:
             flags.append("공급 구조 충돌 또는 원본 미확인 · 격리")
         if stereo.get("unassigned") or r.get("unspecified"):
@@ -922,9 +957,6 @@ def result_rows(job, *, annotate=False):
         rank = None
         if isolated:
             tier = "quarantined"
-        elif result.get("status") == "accepted":
-            ranks[tier] += 1
-            rank = ranks[tier]
         offers[0] = offer
         metrics = json.loads(result.get("metrics") or "{}") or {}
         # The configured pocket is an input even when no pose passed quality review.
@@ -957,16 +989,20 @@ def result_rows(job, *, annotate=False):
                         site, meta)
             except (ValueError, OSError, KeyError, TypeError):
                 result["receptor_context"] = None
-        if pocket and rank:
-            pockets[pocket] += 1
+        structure = site.get("structure") or common.get("sid")
+        group = (structure, pocket)
+        if accepted and not isolated and pocket:
+            ranks[group, tier] += 1
+            rank = ranks[group, tier]
+            pockets[group] += 1
         result.update(
             result_pocket=pocket,
-            result_structure=site.get("structure") or common.get("sid"),
+            result_structure=structure,
             result_method=site.get("method") or common.get("method"),
             result_label=site.get("label") or common.get("label"),
             compared_candidates=site.get("compared"),
             view_note="대표 포즈만 저장됨" if site.get("compared", 0) > 1 and not site.get("candidates") else "",
-            products=offers, pocket_rank=pockets[pocket] if pocket and rank else None,
+            products=offers, pocket_rank=pockets[group] if rank else None,
             stereo=stereo, tier=tier, tier_rank=rank, warnings=flags,
             standard_exclusions=standard.get(r["id"], []),
             input_smiles=r["smiles"], pose_key=key, pose_smiles=smiles,
@@ -979,6 +1015,9 @@ def result_rows(job, *, annotate=False):
             sa=r["sa"],
             logS=r["logS"],
             tox=tox,
+            assessment=r.get("assessment"), predictions=r.get("predictions", {}),
+            model_version=r.get("model_version"), dilirank=r.get("dilirank", []),
+            human_use=r.get("human_use", []), tox_rank=None,
             ro5=r["ro5"],
             qed=annotated.get("qed"),
             solubility_uM=float(f"{10 ** (r['logS'] + 6):.3g}"),
@@ -987,7 +1026,19 @@ def result_rows(job, *, annotate=False):
             property_version=version if annotated is r else reference,
         )
     score_context(results)
+    toxicity_ranks(results)
     return results
+
+
+def toxicity_ranks(rows):
+    # Independent ranks per physical pocket and structure-review tier. Never
+    # change the original Vina order, including for older saved releases.
+    ranks = Counter()
+    eligible = (r for r in rows if r.get("assessment") and r["tier_rank"] and r["result_pocket"])
+    for row in sorted(eligible, key=lambda r: (priority(r), r["energy"], r["cid"])):
+        key = row["result_structure"], row["result_pocket"], row["tier"]
+        ranks[key] += 1
+        row["tox_rank"] = ranks[key]
 
 
 def csv_result(job):
@@ -1032,7 +1083,10 @@ def csv_result(job):
             "tier_rank", "warnings", "PAINS", "water_observations", "water_release", "pocket_rank", "product_review", "view_note",
             "heavy_atoms", "vina_le", "site_n", "site_mean", "site_sd", "site_z", "standard_exclusions",
             "configured_structure", "configured_pocket_id", "configured_method", "configured_label",
-            "context_summary", "reference_ligand", "overlap_components", "quality_policy", "quality_version",
+            "context_summary", "reference_ligand", "overlap_components",
+            "route", "tox_grade", "tox_rank", "tox_assessment", "model_version", "predictions",
+            "DILIrank_name_matches", "human_use", "stock_recheck", "purity", "pack", "price",
+            "quality_policy", "quality_version",
         ]
     )
     for r in result_rows(job, annotate=True):
@@ -1083,7 +1137,12 @@ def csv_result(job):
                 r["heavy_atoms"], r["vina_le"], r["site_n"], r["site_mean"], r["site_sd"], r["site_z"],
                 " / ".join(r["standard_exclusions"]),
                 r["fixed"].get("sid"), r["fixed"].get("id"), r["fixed"].get("method"), r["fixed"].get("label"),
-                *context_columns(r.get("receptor_context")), r.get("quality_policy"), r.get("quality_version"),
+                *context_columns(r.get("receptor_context")),
+                (r.get("assessment") or {}).get("route"), (r.get("assessment") or {}).get("grade"),
+                r.get("tox_rank"), json.dumps(r.get("assessment"), ensure_ascii=False), r.get("model_version"),
+                json.dumps(r.get("predictions")), json.dumps(r.get("dilirank")), json.dumps(r.get("human_use"), ensure_ascii=False),
+                offer.get("stale"), offer.get("purity"), offer.get("pack"), offer.get("price"),
+                r.get("quality_policy"), r.get("quality_version"),
             ]
         ))
     return "\ufeff" + out.getvalue()

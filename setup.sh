@@ -44,7 +44,7 @@ try:
     release = json.loads((folder / (version + ".json")).read_text())
 except (OSError, ValueError):
     raise SystemExit(1)
-raise SystemExit(release.get("procurement") != "individual-sku-v1" or release.get("filter_version", 1) < 3)
+raise SystemExit(release.get("procurement") != "individual-sku-v1" or release.get("filter_version", 1) < 4)
 PYCODE
 then
   .venv/bin/python library_sources.py

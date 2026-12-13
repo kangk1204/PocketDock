@@ -24,6 +24,31 @@ from execution_settings import Preferences
 
 
 class QueueEdges(unittest.TestCase):
+    def test_dispatch_policy_failure_can_resume(self):
+        queue = EvaluationQueue()
+        attempted = threading.Event()
+        ran = threading.Event()
+
+        def policy():
+            if threading.current_thread().name == "evaluation-dispatch":
+                attempted.set()
+                raise OSError("unavailable")
+
+        queue.tick = policy
+        try:
+            with self.assertLogs(level="ERROR"):
+                future = queue.submit("panel", "first", ran.set)
+                self.assertTrue(attempted.wait(3))
+                with queue.lock:
+                    self.assertTrue(queue.paused)
+                    self.assertFalse(ran.is_set())
+                    queue.tick = lambda: None
+            queue.resume()
+            future.result(timeout=3)
+            self.assertTrue(ran.is_set())
+        finally:
+            queue.shutdown(drain=False)
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
