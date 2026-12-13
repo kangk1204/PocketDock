@@ -263,6 +263,17 @@ class PanelTests(unittest.TestCase):
                 [],
             )
 
+    def test_missing_site_preserves_checkpoint(self):
+        self.queue("saved")
+        with runs.database() as db:
+            db.execute(
+                "INSERT INTO outcomes(job,cid,status) VALUES('saved','cid','excluded')"
+            )
+        with self.assertRaisesRegex(ValueError, "포켓 정보"):
+            runs.bind_context("saved", "new", missing_site=True)
+        self.assertIsNone(runs.getjob("saved")["context"])
+        self.assertEqual(runs.done_rows("saved")[0]["cid"], "cid")
+
     def test_duplicate_panel_stops_before_launch(self):
         self.rows.append(self.rows[0])
         self.queue("job")

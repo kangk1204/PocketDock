@@ -194,11 +194,13 @@ def run(job):
         _run(job)
 
 
-def bind_context(job, context):
+def bind_context(job, context, *, missing_site=False):
     old = getjob(job)["context"]
     if old and old != context:
         raise ValueError("재개 전 구조 또는 엔진 설정이 달라졌습니다.")
     with database() as db:
+        if missing_site and db.execute("SELECT 1 FROM outcomes WHERE job=? LIMIT 1", (job,)).fetchone():
+            raise ValueError("이전 결과의 포켓 정보를 찾을 수 없습니다. 새 실행을 시작하세요.")
         db.execute("UPDATE runs SET context=? WHERE id=?", (context, job))
 
 
@@ -229,11 +231,10 @@ def prepare_fixed_run(job, req, folder):
             sort_keys=True,
         ).encode()
     ).hexdigest()
-    bind_context(job, context)
+    missing_site = not (folder / "site.json").is_file()
+    bind_context(job, context, missing_site=missing_site)
     receptor = folder / "receptor.pdbqt"
-    if not (folder / "site.json").is_file():
-        if done_rows(job):
-            raise ValueError("이전 결과의 포켓 정보를 찾을 수 없습니다. 새 실행을 시작하세요.")
+    if missing_site:
         present = prepare_receptor(folder, pdb)
         meta = {
             "accession": req["accession"],
