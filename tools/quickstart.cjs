@@ -7,12 +7,12 @@ const root = path.resolve(__dirname, "..");
 const [,version,rc] = readFileSync(path.join(root,"runtime_paths.py"),"utf8")
   .match(/^VERSION = "(\d+\.\d+\.\d+-rc\.(\d+))"$/m);
 const app = "PocketDock-v" + version + ".zip";
-const catalog = "PocketDock-Library-20261211.zip";
+const catalog = "PocketDock-Library-v4.zip";
 const guides = {
   KO: {
     title:"Windows 빠른 시작", needs:"Windows 11 x64 · 여유 공간 6 GB · 첫 설치 시 인터넷 연결",
     steps:[
-      ["설치 파일과 목록 받기", "연구팀에서 받은 <b>"+app+"</b>의 압축을 푸세요. 처음 설치한다면 연구팀 Notion에서 <b>"+catalog+"</b>도 받으세요. 목록 ZIP은 압축을 풀지 말고 PocketDock-Setup.exe 옆에 두세요."],
+      ["설치 파일 받기", "연구팀 Notion에서 <b>"+app+"</b> 하나만 받아 압축을 푸세요. 화합물 목록 v4가 들어 있습니다. 목록이 보이지 않을 때만 <b>"+catalog+"</b>을 받아 라이브러리에서 여세요."],
       ["설치하고 다시 열기", "기존 앱에서 계산이 끝나거나 중단된 것을 확인하고 검은 서버 창을 닫으세요. <b>PocketDock-Setup.exe</b>를 열고 Y와 Enter를 누르세요. 새 서버 창은 열어 두세요. 다음부터는 바탕화면의 <b>PocketDock RC</b>를 두 번 클릭하세요. 브라우저만 닫았다면 <a href='http://127.0.0.1:8078/'>127.0.0.1:8078</a>을 여세요."],
       ["첫 실행 확인하기", "복원한 작업이 있으면 <b>대기열 열기 → 전체 재개</b>를 누르세요. 새로 시작한다면 워크벤치에서 <b>BRD4 · O60885 → 카페인 예시 입력 → 자동 비교 실행</b>을 차례로 눌러 보세요."],
       ["단백질 이름과 번호 맞추기", "오스테오폰틴은 SPP1 · P10451입니다. SGPP1 · Q9BX95는 다른 단백질입니다. 포켓 사전 검사에서 통과한 후보가 없으면 자동 도킹은 시작되지 않습니다. <b>포켓 목록 보기</b>에서 이유를 확인하세요."],
@@ -25,7 +25,7 @@ const guides = {
   EN: {
     title:"Windows quick start", needs:"Windows 11 x64 · 6 GB free · Internet access for first installation",
     steps:[
-      ["Get the files", "Extract <b>"+app+"</b> from the team. For a first install, download <b>"+catalog+"</b> from the team’s Notion page and place it beside PocketDock-Setup.exe. Leave the library ZIP compressed."],
+      ["Download the installer", "Extract <b>"+app+"</b> from the team’s Notion page. It includes the v4 library. Only if the library is missing, download <b>"+catalog+"</b> and open it in Library."],
       ["Install and reopen", "Let any previous run finish or pause, then close its server window. Run <b>PocketDock-Setup.exe</b>, press Y and Enter. Keep the new server window open. Next time, double-click <b>PocketDock RC</b> on the desktop. If only the browser closed, open <a href='http://127.0.0.1:8078/'>127.0.0.1:8078</a>."],
       ["Check your first run", "To resume restored work, choose <b>대기열 열기 → 전체 재개</b>. For a new example in Workbench (워크벤치), choose <b>BRD4 · O60885 → 카페인 예시 입력 → 자동 비교 실행</b>."],
       ["Confirm the target", "Check the UniProt ID. Osteopontin is SPP1 · P10451. SGPP1 · Q9BX95 is a different protein. If no site passes preflight, automatic docking stops. Open <b>포켓 목록 보기</b> to see why."],

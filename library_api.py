@@ -41,7 +41,10 @@ from library_report import export_results
 from library_sources import SOURCE, confirm
 from library_stereo import annotation, records as stereo_records
 from quality import Excluded, catalog_check, inspect_site
-from runtime_paths import acquire
+from runtime_paths import (
+    acquire, LIBRARY_VERSION, LIBRARY_ZIP_LIMIT, LIBRARY_ZIP_NAME,
+    LIBRARY_ZIP_SHA256, V3_VERSION,
+)
 from screening import QUALITY_BATCH, QUICK_TRIES, candidates, quality_order, quick_order
 
 
@@ -105,12 +108,11 @@ def require(job):
     return data
 
 
-# Only this audited ZIP is accepted. No user-supplied filenames are extracted.
-LIBRARY_ZIP_SHA256 = "f508bcc2d36f7d800f679e540039d1ac98643981b86189cc76094595e057b7b2"
-LIBRARY_VERSION = "a716e4fa4a4a4913"
-STEREO_DIGESTS = {
-    LIBRARY_VERSION: "8c6c8f208eb24b50223283d4e91957a28e06af278a09918b56378ed381358dc4",
-}
+# The two releases share an identical stereo file.
+STEREO_DIGESTS = dict.fromkeys(
+    (V3_VERSION, LIBRARY_VERSION),
+    "8c6c8f208eb24b50223283d4e91957a28e06af278a09918b56378ed381358dc4",
+)
 
 
 def current_version():
@@ -194,12 +196,12 @@ def _publish_library(staged):
 
 def install_library(payload):
     if hashlib.sha256(payload).hexdigest() != LIBRARY_ZIP_SHA256:
-        raise HTTPException(422, "연구팀에서 받은 PocketDock-Library-20261211.zip을 선택하세요.")
+        raise HTTPException(422, f"연구팀에서 받은 {LIBRARY_ZIP_NAME}을 선택하세요.")
     DIR.mkdir(parents=True, exist_ok=True)
     try:
         with (DIR / ".build.lock").open("a") as handle:
             acquire(handle, wait=False)
-            if current_version():
+            if current_version() not in (None, V3_VERSION):
                 raise HTTPException(409, "이미 목록이 있습니다. 새로고침하세요.")
             with tempfile.TemporaryDirectory(dir=DIR) as tmp, zipfile.ZipFile(io.BytesIO(payload)) as z:
                 staged = []
@@ -320,7 +322,7 @@ def register(app, queue, slots, worker=runs.run):
 
         content = bytearray()
         async for chunk in request.stream():
-            if len(content) + len(chunk) > 2_000_000:
+            if len(content) + len(chunk) > LIBRARY_ZIP_LIMIT:
                 raise HTTPException(413, "설치 파일 대신 화합물 목록 ZIP을 선택하세요.")
             content.extend(chunk)
         result = await run_in_threadpool(install_library, content)
@@ -378,6 +380,7 @@ def register(app, queue, slots, worker=runs.run):
         v4 = data.get("filter_version", 1) >= 4
         return {
             "version": v,
+            "team_upgrade": v == V3_VERSION,
             "categories": {k: title for k, title in CATEGORIES.items() if v4 or k != "human"},
             "routes": curation.ROUTES if v4 else {},
             "grades": curation.GRADES if v4 else {},

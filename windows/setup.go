@@ -5,6 +5,7 @@ import (
 	"archive/zip"
 	"bufio"
 	"bytes"
+	"compress/bzip2"
 	"crypto/sha256"
 	_ "embed"
 	"fmt"
@@ -23,6 +24,10 @@ func extract(folder string) error {
 	if err != nil {
 		return err
 	}
+	// The team bundle compresses uv.exe with ZIP method 12 (BZIP2).
+	z.RegisterDecompressor(12, func(r io.Reader) io.ReadCloser {
+		return io.NopCloser(bzip2.NewReader(r))
+	})
 	for _, item := range z.File {
 		if !filepath.IsLocal(item.Name) || !item.Mode().IsRegular() {
 			return fmt.Errorf("invalid file %s", item.Name)
@@ -61,7 +66,7 @@ func install(check bool) error {
 	fmt.Println("Online setup requires at least 6 GB free space. Research files stay in LocalAppData/PocketDock/data.")
 	if !check {
 		fmt.Println("Close any running PocketDock server first. After startup, older installations will move to the Recycle Bin.")
-		fmt.Println("If the library is missing, a verified team ZIP beside Setup will be imported first.")
+		fmt.Println("A verified team library, if provided, will be loaded for new installs and team v3 upgrades.")
 		fmt.Print("Install and start PocketDock? [y/N] ")
 		input, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 		if strings.ToLower(strings.TrimSpace(input)) != "y" {

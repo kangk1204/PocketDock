@@ -12,7 +12,7 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
-from runtime_paths import VERSION
+from runtime_paths import LIBRARY_ZIP_LIMIT, LIBRARY_ZIP_NAME, VERSION, V3_VERSION
 
 ROOT = Path(__file__).resolve().parent
 DATA = (
@@ -104,19 +104,22 @@ def open_when_ready(server, stop, installing):
 
 
 def import_team_library():
-    folder = os.environ.get("POCKETDOCK_SETUP_DIR")
-    if not folder or not Path(folder).is_absolute():
-        return
+    archive = ROOT / "tools" / LIBRARY_ZIP_NAME
+    if not archive.is_file():
+        folder = os.environ.get("POCKETDOCK_SETUP_DIR")
+        if not folder or not Path(folder).is_absolute():
+            return
+        archive = Path(folder) / LIBRARY_ZIP_NAME
     from fastapi import HTTPException
     from library_api import current_version, install_library
 
-    if current_version():
+    if current_version() not in (None, V3_VERSION):
         return
     try:
-        with (Path(folder) / "PocketDock-Library-20261211.zip").open("rb") as stream:
-            payload = stream.read(2_000_001)
+        with archive.open("rb") as stream:
+            payload = stream.read(LIBRARY_ZIP_LIMIT + 1)
         install_library(payload)
-        print("연구팀 화합물 목록을 불러왔습니다.", flush=True)
+        print("연구팀 화합물 목록 v4를 불러왔습니다.", flush=True)
     except FileNotFoundError:
         return
     except (HTTPException, OSError) as exc:
@@ -218,7 +221,7 @@ if __name__ == "__main__":
                     raise SystemExit(
                         "외부 사이트에서 화합물 자료 다운로드를 거부했습니다(HTTP 403). "
                         "서버 창을 열어 두세요. 라이브러리 → 화합물 목록 ZIP 열기에서 "
-                        "연구팀 Notion 2장의 ② 화합물 목록 ZIP을 선택하세요."
+                        "연구팀 Notion의 복구용 화합물 목록 v4 ZIP을 선택하세요."
                     ) from None
                 raise
     else:

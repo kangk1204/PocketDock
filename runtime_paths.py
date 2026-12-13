@@ -7,7 +7,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("POCKETDOCK_DATA", ROOT / "data")).resolve()
 VINA = ROOT / "tools" / ("vina.exe" if os.name == "nt" else "vina")
-VERSION = "0.3.0-rc.39"
+VERSION = "0.3.0-rc.40"
+
+# Only the team's frozen v3 is eligible for automatic replacement.
+V3_VERSION = "a716e4fa4a4a4913"
+LIBRARY_VERSION = "8b9352ba791b9c81"
+LIBRARY_ZIP_NAME = "PocketDock-Library-v4.zip"
+LIBRARY_ZIP_SHA256 = "e4eb45d1f5e4db5906638f69376ecdbf8ae956187b540fa3568a9c120e412b7b"
+LIBRARY_ZIP_LIMIT = 4_000_000
 
 if os.name != "nt":
     import fcntl

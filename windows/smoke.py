@@ -20,6 +20,16 @@ def check(root):
         from execution_settings import Preferences
         import screening
         import library_toxicity
+        import launcher
+        import library_api
+
+        if (root / "tools" / launcher.LIBRARY_ZIP_NAME).is_file():
+            launcher.import_team_library()
+            if library_api.current_version() != library_api.LIBRARY_VERSION:
+                raise RuntimeError("Bundled library was not activated")
+            snapshot = library_api.require_skus(library_api.LIBRARY_VERSION)
+            if snapshot.get("filter_version") != 4 or len(snapshot["rows"]) != 6814:
+                raise RuntimeError("Unexpected team library")
         from docking import parse_smiles
 
         if not library_toxicity.FILES or parse_smiles("CCO").GetNumHeavyAtoms() != 3:

@@ -1,4 +1,4 @@
-"""Build the offline installer payload from a source allowlist. No research data."""
+"""Build the offline installer payload from a source allowlist. The team snapshot is opt-in."""
 
 import hashlib
 import os
@@ -11,8 +11,12 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = runpy.run_path(str(ROOT / "runtime_paths.py"))["VERSION"]
-DIST = ROOT / "dist" / f"PocketDock-v{VERSION}"
+RUNTIME = runpy.run_path(str(ROOT / "runtime_paths.py"))
+VERSION = RUNTIME["VERSION"]
+OUTPUT = ROOT / "dist"
+if "--team-library" in sys.argv:
+    OUTPUT = OUTPUT / "team"
+DIST = OUTPUT / f"PocketDock-v{VERSION}"
 LICENSES = [
     "windows/Go-LICENSE.txt",
     "windows/uv-LICENSE.txt",
@@ -23,13 +27,15 @@ LICENSES = [
 ]
 
 
-def notices():
+def notices(team=False):
     text = [
         "PocketDock Research Beta · Third-party notices",
         "Included: uv 0.13.14, Go runtime (self-extractor), Mol* 5.13.1 and 3Dmol.js.",
         "AutoDock Vina 1.2.7, Python and Python packages are obtained at first launch.",
         "Python package terms are available with installed package metadata.",
-        "Research databases are not embedded. Consult each source before redistribution.",
+        ("Team edition includes the v4 compound library for internal research." if team
+         else "Research databases are not embedded."),
+        "Consult each source before redistribution.",
         "Data sources and references are listed in docs/Reference-KO.md.",
     ]
     for path in LICENSES:
@@ -82,11 +88,17 @@ def build():
         raise ValueError("Withdrawn release: PDB lookup fails (R-01)")
     if hashlib.sha256((ROOT / "windows/uv.exe").read_bytes()).hexdigest() != "36d6a6f3f23f538a97159440df12708d52759a2725080fba6799436688edb17e":
         raise ValueError("Unexpected uv executable")
+    team = None
+    if "--team-library" in sys.argv:
+        source = Path(sys.argv[sys.argv.index("--team-library") + 1])
+        team = source.read_bytes()
+        if hashlib.sha256(team).hexdigest() != RUNTIME["LIBRARY_ZIP_SHA256"]:
+            raise ValueError("Expected the verified v4 team snapshot")
     files = runtime_files()
     DIST.mkdir(parents=True, exist_ok=True)
     for name in ("QuickStart-KO.pdf", "QuickStart-EN.pdf", "Release-Notes.md"):
         shutil.copyfile(ROOT / "docs" / name, DIST / name)
-    (DIST / "Third-Party-Notices.txt").write_text(notices(), encoding="utf-8")
+    (DIST / "Third-Party-Notices.txt").write_text(notices(team is not None), encoding="utf-8")
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         shutil.copyfile(ROOT / "windows/setup.go", folder / "setup.go")
@@ -115,7 +127,11 @@ def build():
                 "Third-Party-Notices.txt",
             ):
                 archive.write(DIST / rel, rel)
-            archive.write(ROOT / "windows/uv.exe", "tools/uv.exe")
+            # Keep the private installer below Notion's single-upload limit.
+            archive.write(ROOT / "windows/uv.exe", "tools/uv.exe",
+                          compress_type=zipfile.ZIP_BZIP2 if team else zipfile.ZIP_DEFLATED)
+            if team:
+                archive.writestr("tools/" + RUNTIME["LIBRARY_ZIP_NAME"], team, zipfile.ZIP_STORED)
         with zipfile.ZipFile(folder / "payload.zip") as check:
             assert check.testzip() is None
             assert {"windows_update.py", "static/help.html", "static/pocket-review.js", "pocket_review.py", "static/projects.html", "static/projects.js", "projects.py", "research_backup.py"} <= set(check.namelist())

@@ -1658,7 +1658,7 @@ $("libraryFile").onchange = async e => {
   $("importLibrary").disabled = true;
   setText("importNote", "파일 확인 중…");
   try {
-    if (file.size > 2000000) throw Error("설치 파일 대신 화합물 목록 ZIP을 선택하세요.");
+    if (file.size > 4000000) throw Error("설치 파일 대신 화합물 목록 ZIP을 선택하세요.");
     const res = await fetch("/api/library/install", {method:"POST", body:file});
     if (!res.ok) throw Error((await res.json()).detail);
     location.reload();
@@ -1706,7 +1706,9 @@ async function loadCatalog() {
   const c = await api("/catalog");
   version = c.version;
   buildStatus();
-  $("catalogCount").textContent = "재고 기록이 있는 화합물 " + c.compounds.toLocaleString() + "종";
+  canImport = !!c.team_upgrade;
+  $("libraryRecovery").hidden = !canImport || $("panelNav").hidden;
+  $("catalogCount").textContent = "v" + c.filter_version + " · 재고 기록이 있는 화합물 " + c.compounds.toLocaleString() + "종";
   $("releaseVersion").hidden = !c.quarantined;
   setText("releaseVersion", "제품 정보 확인 필요 " + c.quarantined + "건");
   $("releaseInfo").hidden = false;

@@ -155,7 +155,12 @@ class ReleaseTests(unittest.TestCase):
                 library_api.install_library(payload + b"!")
             self.assertEqual(bad.exception.status_code, 422)
             self.assertFalse(current.exists())
-            library_api.install_library(payload)
+            old = current.with_name(library_api.V3_VERSION + ".json")
+            old.write_bytes(b"frozen")
+            current.write_text(library_api.V3_VERSION)
+            with patch.object(library_api, "current_version", side_effect=[library_api.V3_VERSION, version]):
+                library_api.install_library(payload)
+            self.assertEqual(old.read_bytes(), b"frozen")
             self.assertEqual(current.read_text(), version)
             self.assertEqual(library_api.current_version(), version)
             with self.assertRaises(HTTPException) as conflict:
@@ -192,10 +197,12 @@ class ReleaseTests(unittest.TestCase):
 
         with TemporaryDirectory() as tmp, patch.dict(os.environ, POCKETDOCK_SETUP_DIR=tmp), \
                 patch.object(launcher, "DATA", Path(tmp)), patch.object(library_api, "DIR", Path(tmp) / "libraries"):
-            current = Path(tmp) / "libraries/current"
+            root = Path(tmp)
+            self.enterContext(patch.object(launcher, "ROOT", root))
+            current = root / "libraries/current"
             launcher.import_team_library()
             self.assertFalse(current.exists())
-            (Path(tmp) / "PocketDock-Library-20261211.zip").write_bytes(b"invalid")
+            (Path(tmp) / library_api.LIBRARY_ZIP_NAME).write_bytes(b"invalid")
             launcher.import_team_library()
             self.assertFalse(current.exists())
             with patch.object(library_api, "install_library") as install:
@@ -209,6 +216,14 @@ class ReleaseTests(unittest.TestCase):
                 launcher.import_team_library()
                 self.assertEqual(install.call_count, 2)
                 self.assertEqual(current.read_text(), "existing")
+                (root / "tools").mkdir()
+                (root / "tools" / library_api.LIBRARY_ZIP_NAME).write_bytes(b"bundled")
+                with patch.object(library_api, "current_version", return_value=library_api.V3_VERSION):
+                    launcher.import_team_library()
+                install.assert_called_with(b"bundled")
+                with patch.object(library_api, "current_version", return_value=library_api.LIBRARY_VERSION):
+                    launcher.import_team_library()
+                self.assertEqual(install.call_count, 3)
 
     def test_tampered_pose_or_wrong_selection(self):
         digest = hashlib.sha256(b"pose").hexdigest()
