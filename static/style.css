@@ -965,6 +965,7 @@ details.eval-queue {
   font-size: 15px;
 }
 .eval-link:focus-visible { outline-offset: -2px; border-radius: 6px; }
+.eval-info, .eval-time, .eval-step { display: block; }
 .eval-number { font-weight: 750; font-size: 17px; text-align: center; color: #42615d; }
 .eval-rank {
   background: #edf2f1; color: #4b635f; text-align: center;

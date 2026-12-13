@@ -27,6 +27,9 @@ const evaluationQueue = (() => {
   // A run's progress dialog belongs to its page. The queue can be opened
   // independently, including while editing a note or setting up another run.
   const progressDialog = document.querySelector("dialog.run-progress");
+  const details = progressDialog?.querySelector("[data-queue-details]");
+  const closeDetails = details?.querySelector("[data-close-details]");
+  let expanded = false;
   const bar = document.createElement("div");
   bar.className = "queue-bar";
   bar.hidden = true;
@@ -219,7 +222,31 @@ const evaluationQueue = (() => {
     const description = item.kind === "workbench" ? input.replace(/ · #([a-f0-9]{12})$/, " · 화합물 #$1") : input;
     return [modes[item.mode], description].filter(Boolean).join(" · ");
   }
-  const linkTo = item => (item.kind === "workbench" ? "/?run=" : "/library?run=") + encodeURIComponent(item.id);
+  const linkTo = item => item.kind === "workbench" ? "/?run=" + encodeURIComponent(item.id)
+    : "/library?run=" + encodeURIComponent(item.id) + "#progress";
+
+  // Keep the selection across queue refreshes. If the row disappears or loses
+  // its connection, the run's own status must still be readable.
+  function syncDetails() {
+    if (!details) return;
+    const toggle = progressDialog.querySelector(".eval-queue:not([inert]) button.eval-link");
+    closeDetails.hidden = !(current && toggle && expanded);
+    details.hidden = Boolean(current && toggle && !expanded);
+    if (!toggle) return;
+    toggle.setAttribute("aria-expanded", String(!details.hidden));
+    toggle.querySelector(".eval-open").textContent = details.hidden ? "상세 보기" : "상세 접기";
+  }
+  function toggleDetails() {
+    expanded = !expanded;
+    syncDetails();
+    if (expanded) details.scrollIntoView({block:"start"});
+  }
+  closeDetails?.addEventListener("click", () => {
+    const tray = progressDialog.querySelector(".eval-queue");
+    tray.open = true;
+    toggleDetails();
+    tray.querySelector("button.eval-link")?.focus();
+  });
   function receipt(item) {
     const fields = [];
     if (item.date) {
@@ -265,6 +292,7 @@ const evaluationQueue = (() => {
     tray.hidden = !items.length && !paused && !tray.querySelector(".eval-notice");
     if (tray.hidden) {
       tray.querySelector("ol").replaceChildren();
+      if (tray !== overviewTray) syncDetails();
       return;
     }
     const {waiting, status} = queueState(data);
@@ -282,7 +310,7 @@ const evaluationQueue = (() => {
         const target = list.querySelector(".is-selected");
         if (!target) return;
         list.scrollTop += target.getBoundingClientRect().top - list.getBoundingClientRect().top;
-        target.querySelector("a").focus({preventScroll:true});
+        target.querySelector(".eval-link").focus({preventScroll:true});
       }));
       list.before(guide);
       tools = element("div","eval-tools");
@@ -293,12 +321,14 @@ const evaluationQueue = (() => {
       list.after(tools);
     }
     const locate = tray.querySelector(".eval-locate");
-    locate.hidden = position < 0;
+    const panel = details && tray !== overviewTray;
+    locate.hidden = position < 0 || (panel && items.length === 1);
     if (position >= 0) locate.textContent = "보고 있는 작업 " + (position+1) + "번째" +
       (position ? " · 앞에 " + position + "건" : "") + " ↓";
     tray.querySelector(".eval-help").textContent = paused ? "전체 재개를 누르면 위에서부터 이어서 실행합니다." :
       data.night_wait ? "야간 시간에 위에서부터 한 건씩 실행합니다." :
-      "위에서부터 한 건씩 자동으로 실행합니다.";
+      panel ? "작업을 누르면 상세 진행 상황을 볼 수 있어요." : "위에서부터 한 건씩 자동으로 실행합니다.";
+    tray.querySelector(".eval-guide").hidden = panel && items.length === 1 && !paused && !data.night_wait;
     tools.querySelector(".eval-toggle").textContent = paused ? "전체 재개" : "전체 일시 중단";
     const select = tools.querySelector(".eval-selected"), clear = tools.querySelector(".eval-clear");
     select.hidden = selected.size === 0;
@@ -313,8 +343,11 @@ const evaluationQueue = (() => {
     let rank = 0;
     for (const [i, item] of items.entries()) {
       const key = item.ticket;
+      const isCurrent = keyOf(item) === current;
+      const inline = Boolean(panel && isCurrent && !item.unavailable);
       let row = existing.get(key);
-      if (row && row.classList.contains("is-unavailable") !== !!item.unavailable) {
+      if (row && (row.classList.contains("is-unavailable") !== !!item.unavailable ||
+                  row.firstChild.matches("button") !== inline)) {
         row.remove();
         row = null;
       }
@@ -322,12 +355,13 @@ const evaluationQueue = (() => {
         row = element("li", "eval-item");
         row.classList.toggle("is-unavailable", !!item.unavailable);
         row.dataset.job = key;
-        const link = element("a", "eval-link");
+        const link = inline ? button("eval-link", "", toggleDetails) : element("a", "eval-link");
         link.draggable = false;
-        if (!item.unavailable) link.href = linkTo(item);
-        const copy = element("div","eval-copy");
+        if (inline) link.setAttribute("aria-controls", details.id);
+        else if (!item.unavailable) link.href = linkTo(item);
+        const copy = element("span","eval-copy");
         copy.append(element("strong","eval-title"),element("span","eval-viewing","보고 있는 작업"),
-          element("div","eval-info",detail(item)),element("div","eval-time",receipt(item)));
+          element("span","eval-info",detail(item)),element("span","eval-time",receipt(item)));
         link.append(element("span","eval-number"), element("span","eval-rank"), copy, element("span","eval-meta"));
         row.append(link);
       }
@@ -335,7 +369,6 @@ const evaluationQueue = (() => {
       const link = row.firstChild;
       const [number, badge, copy, meta] = link.children;
       link.title = "작업 " + item.id + (item.pocket ? " · 포켓 " + item.pocket : "");
-      const isCurrent = keyOf(item) === current;
       row.classList.toggle("is-running",item.running);
       row.classList.toggle("is-selected",isCurrent);
       link.setAttribute("aria-current",String(isCurrent));
@@ -384,12 +417,15 @@ const evaluationQueue = (() => {
       else parts.push(item.seconds == null ? "예상 시간 확인 중" : durationText(item.seconds) + (item.running ? " 남음" : " 소요"));
       meta.replaceChildren(element("strong","",parts.join(" · ")));
       if (!item.unavailable) {
-        if (item.running) meta.append(element("div","eval-step",item.step + (item.starting ? "" : " · CPU " + item.cpu + "개")));
-        if (!isCurrent) meta.append(element("span","eval-open","진행 상황 보기 ›"));
+        if (item.running && (!panel || item.starting))
+          meta.append(element("span","eval-step",item.step + (item.starting ? "" : " · CPU " + item.cpu + "개")));
+        if (inline) meta.append(element("span","eval-open"));
+        else if (!isCurrent || (details && tray === overviewTray)) meta.append(element("span","eval-open","진행 상황 보기 ›"));
       }
       if (list.children[i] !== row) list.insertBefore(row,list.children[i] || null);
     }
     for (const row of existing.values()) row.remove();
+    if (panel) syncDetails();
     syncButtons();
     tray.querySelector("p").textContent = mode + " · " + items.length + " / " + capacity + "건 · " +
       (items.length >= capacity ? "대기열이 가득 찼습니다. 한 건이 끝나면 추가할 수 있어요." :
@@ -435,6 +471,7 @@ const evaluationQueue = (() => {
         tray.inert = true;
         tray.querySelector("summary").textContent = "대기열 연결 확인 중 · 마지막 조회 결과";
       }
+      syncDetails();
     } finally {
       if (stamp === revision) timer = setTimeout(refresh,delay);
     }
@@ -443,10 +480,17 @@ const evaluationQueue = (() => {
   document.addEventListener("visibilitychange",refresh);
   window.addEventListener("pageshow", e => { if (e.persisted) refresh(); });
   refresh();
-  return {refresh, cancel, panelPercent, durationText, startupText, watch(id) {
+  return {refresh, cancel, panelPercent, durationText, startupText, showDetails() {
+    overview.close();
+    expanded = true;
+    syncDetails();
+  }, watch(id) {
     const key = id ? (document.body.classList.contains("library-page") ? "library/" : "workbench/") + id : null;
     if (current === key) return;
     current = key;
+    expanded = false;
+    if (details) details.hidden = !!key;
+    if (closeDetails) closeDetails.hidden = true;
     if (key && progressDialog) {
       const tray = progressDialog.querySelector(".eval-queue");
       tray.open = true;

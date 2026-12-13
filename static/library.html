@@ -419,24 +419,13 @@
       </div>
       <div class="progress-body">
         <details class="eval-queue" open hidden><summary>실행 순서</summary><ol aria-label="작업 실행 순서"></ol><p></p></details>
-        <p id="batchContext" class="note"></p>
-        <div id="batchMonitor">
+        <section id="batchMonitor" data-queue-details aria-label="패널 상세 진행 상황">
           <div class="monitor-heading">
-            <div>
-              <strong id="progressStatus" role="status" tabindex="-1"></strong>
-              <span id="elapsed" class="note"></span>
-            </div>
-            <button id="pauseBatch" type="button" class="run-control pause-control" aria-controls="pauseConfirm" aria-expanded="false" hidden>도킹 일시 중단</button>
-            <button id="resumeBatch" type="button" class="run-control resume-control" hidden>도킹 재개</button>
+            <strong id="progressStatus" role="status" tabindex="-1"></strong>
+            <span id="elapsed" class="note"></span>
+            <button type="button" class="textbtn" data-close-details hidden>상세 접기</button>
           </div>
-          <div id="pauseConfirm" role="group" aria-labelledby="pauseQuestion" aria-describedby="pauseExplanation" hidden>
-            <strong id="pauseQuestion">패널 도킹을 일시 중단할까요?</strong>
-            <p id="pauseExplanation">계산 중인 화합물이 있으면 마친 뒤 멈춥니다. 완료된 결과는 저장되며, 재개하면 남은 화합물부터 계산합니다.</p>
-            <div class="pause-choices">
-              <button id="keepDocking" type="button" class="run-control">계속 도킹</button>
-              <button id="confirmPause" type="button" class="run-control">일시 중단 요청</button>
-            </div>
-          </div>
+          <p id="batchContext" class="note"></p>
           <ol id="progressPhases" aria-label="패널 도킹 단계">
             <li>접수·대기</li><li>준비</li><li>화합물 도킹</li><li>결과</li>
           </ol>
@@ -465,13 +454,23 @@
             <span><b id="countFailed"></b>실패</span>
             <span><b id="countRemaining"></b>남은 대상</span>
           </div>
-          <p id="connectionNote" role="status" hidden></p>
           <details id="progressLog" hidden>
             <summary>최근 확인한 단계</summary>
             <ul id="progressEvents"></ul>
           </details>
+        </section>
+        <p id="connectionNote" role="status" hidden></p>
+        <div id="pauseConfirm" role="group" aria-labelledby="pauseQuestion" aria-describedby="pauseExplanation" hidden>
+          <strong id="pauseQuestion">패널 도킹을 일시 중단할까요?</strong>
+          <p id="pauseExplanation">계산 중인 화합물이 있으면 마친 뒤 멈춥니다. 완료된 결과는 저장되며, 재개하면 남은 화합물부터 계산합니다.</p>
+          <div class="pause-choices">
+            <button id="keepDocking" type="button" class="run-control">계속 도킹</button>
+            <button id="confirmPause" type="button" class="run-control">일시 중단 요청</button>
+          </div>
         </div>
         <div class="batch-dialog-actions">
+          <button id="pauseBatch" type="button" class="run-control pause-control" aria-controls="pauseConfirm" aria-expanded="false" hidden>도킹 일시 중단</button>
+          <button id="resumeBatch" type="button" class="run-control resume-control" hidden>도킹 재개</button>
           <button id="foldBatch" type="button" class="textbtn">접어 두기</button>
           <button id="batchResults" type="button" class="primary" hidden>결과 보기</button>
         </div>

@@ -962,7 +962,8 @@ function renderContext(p) {
   ].join(" · ") : "";
   const target = p && targetName(p.accession);
   const context = [target, conditions].filter(Boolean).join(" · ");
-  setText("batchContext", context + (p?.version ? " · 실행 자료 " + p.version : "") +
+  setText("batchContext", context + (job ? " · 작업 #" + job.slice(0,6) : "") +
+    (p?.version ? " · 실행 자료 " + p.version : "") +
     (p?.version && version && p.version !== version ? " · 현재 자료 " + version : ""));
   const heading = displayedRun.status === "complete" ? "패널 도킹 결과" : "패널 도킹";
   setText("runTitle", [target, heading].filter(Boolean).join(" · "));
@@ -1005,7 +1006,7 @@ function renderRunControls() {
     setText(id, version && s.request?.version && s.request.version !== version ? "기존 패널로 재개" : "도킹 재개");
     $(id).disabled = submitting;
   }
-  if (!canPause || sending || s.stop) closePausePrompt("progressStatus");
+  if (!canPause || sending || s.stop) closePausePrompt($("batchMonitor").hidden ? "foldBatch" : "progressStatus");
 }
 function renderProgress(s) {
   displayedRun = s;
@@ -1105,9 +1106,19 @@ function openMonitor() {
   if (dialog.open) return;
   dialog.returnValue = "";
   if (displayedRun.status === "complete") $("batchResults").hidden = true;
+  const fromQueue = location.hash === "#progress";
+  if (fromQueue) {
+    history.replaceState(history.state, "", location.pathname + location.search);
+    evaluationQueue.showDetails();
+  }
   dialog.showModal();
   $("progressTitle").focus();
+  if (fromQueue) $("batchMonitor").scrollIntoView({block:"start"});
 }
+// Selecting this same run in the main queue changes only the fragment.
+window.addEventListener("hashchange", () => {
+  if (location.hash === "#progress" && job) openMonitor();
+});
 $("openBatchProgress").onclick = openMonitor;
 const bannerSize = new ResizeObserver(() => {
   const height = $("batchNotice").offsetHeight;

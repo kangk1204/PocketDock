@@ -147,7 +147,7 @@ test("A bad row stays in order, only valid rows link to progress, then recovers"
   assert.equal(await rows.nth(2).locator("a").getAttribute("href"), "/?run="+jobs[2].id);
   queue.items[1] = jobs[1];
   await page.evaluate(() => evaluationQueue.refresh());
-  assert.equal(await rows.nth(1).locator("a").getAttribute("href"), "/library?run="+jobs[1].id);
+  assert.equal(await rows.nth(1).locator("a").getAttribute("href"), "/library?run="+jobs[1].id+"#progress");
   assert.deepEqual(errors, []);
 });
 
@@ -532,4 +532,100 @@ test("Startup and calculation use distinct states while the next panel waits", a
   await panel.locator("#progressStep").getByText("도킹 중").waitFor();
   assert.match(await row.innerText(), /CPU 6개/);
   assert.deepEqual(errors, []);
+});
+
+async function panelProgress(t) {
+  const ctx = await fixture(t);
+  const {queue, jobs, page, responses} = ctx;
+  const active = {...jobs[1], status:"running", running:true, active_ticket:jobs[1].ticket,
+    step:"Example · Vina 도킹 중", vina_percent:42, target:150, processed:41,
+    accepted:36, excluded:4, failed:1, seconds:4870};
+  const next = {...jobs[0], kind:"library", gene:"BRD4", acc:"O60885", target:10,
+    step:"앞선 작업 대기", processed:0, accepted:0, excluded:0, failed:0};
+  queue.items = [active, next, jobs[2]];
+  for (const item of [active, next]) {
+    const path = "/api/library/runs/" + item.id;
+    responses.set(path, route => route.fulfill({json:{...item,total:item.target,created:item.date / 1000,
+      request:{accession:item.acc,category:"drug",profile:"standard",strategy:"full"}}}));
+    responses.set(path+"/results", route => route.fulfill({json:{items:[],count:0}}));
+  }
+  await page.goto(base+"/library?run="+active.id);
+  const dialog = page.locator("#batchDialog");
+  const toggle = dialog.locator("button.eval-link");
+  await toggle.waitFor();
+  return {...ctx, active, next, dialog, toggle, details:dialog.locator("#batchMonitor")};
+}
+
+test("Panel progress stays compact until selected and preserves the disclosure across polling", async t => {
+  const {page,queue,active,dialog,toggle,details,errors} = await panelProgress(t);
+  assert.equal(await details.isVisible(),false);
+  assert.equal(await toggle.getAttribute("aria-expanded"),"false");
+  assert.match(await toggle.innerText(),/27.3% · 41\/150종 · 약 1시간 22분 남음/);
+  assert.doesNotMatch(await dialog.innerText(),/Vina 도킹 중/);
+  await dialog.locator("#pauseBatch").click();
+  assert.equal(await dialog.locator("#pauseConfirm").isVisible(),true);
+  await dialog.locator("#keepDocking").click();
+  assert.equal(await details.isVisible(),false);
+  await toggle.press("Enter");
+  assert.equal(await details.isVisible(),true);
+  assert.equal(await toggle.getAttribute("aria-expanded"),"true");
+  // A separate queue poll can be one compound ahead of the detailed run.
+  queue.items[0] = {...active,processed:42};
+  await page.evaluate(()=>evaluationQueue.refresh());
+  assert.doesNotMatch(await toggle.innerText(),/42\/150종/);
+  assert.equal(await dialog.locator(".is-selected .eval-progress").isVisible(),false);
+  assert.match(await details.innerText(),/41종 처리/);
+  active.processed = 42;
+  await page.evaluate(async()=>{await poll(); await evaluationQueue.refresh();});
+  assert.match(await details.innerText(),/42종 처리/);
+  assert.equal(await details.locator("#vinaValue").innerText(),"42%");
+  await details.locator("[data-close-details]").click();
+  assert.equal(await toggle.evaluate(n=>n===document.activeElement),true);
+  assert.match(await toggle.innerText(),/42\/150종/);
+  assert.equal(await dialog.locator(".is-selected .eval-progress").isVisible(),true);
+  await page.evaluate(()=>evaluationQueue.refresh());
+  assert.equal(await details.isVisible(),false);
+  await dialog.locator("#batchResults").click();
+  await page.locator("#openQueue").click();
+  await page.locator("#queueDialog .is-selected .eval-link").click();
+  await details.waitFor();
+  assert.equal(await page.locator("#queueDialog").isVisible(),false);
+  await toggle.click();
+  assert.equal(await details.isVisible(),false);
+  assert.deepEqual(errors,[]);
+});
+
+test("Selecting another panel opens only that panel's details, even in a mixed queue", async t => {
+  const {page,queue,next,dialog,details,toggle,errors} = await panelProgress(t);
+  await dialog.locator(".eval-item").nth(1).locator(".eval-link").click();
+  await details.locator("#runState").filter({hasText:next.step}).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("run"),next.id);
+  assert.match(await toggle.innerText(),/BRD4/);
+  assert.doesNotMatch(await details.innerText(),/Example/);
+  await toggle.press("Space");
+  assert.equal(await details.isVisible(),false);
+  await page.setViewportSize({width:390,height:820});
+  queue.items.shift();
+  Object.assign(next,{running:true, status:"running", step:"도킹 준비", active_ticket:next.ticket});
+  await page.evaluate(async()=>{await poll();await evaluationQueue.refresh();});
+  assert.equal(await details.isVisible(),false);
+  assert.equal(await dialog.evaluate(d=>d.scrollWidth<=d.clientWidth),true);
+  assert.equal(await dialog.locator(".is-selected .eval-cancel").count(),0);
+  assert.deepEqual(errors,[]);
+});
+
+test("A missing queue or failed run cannot hide the panel status", async t => {
+  const {page,queue,active,details,responses,errors} = await panelProgress(t);
+  responses.set("/api/queue",route=>route.fulfill({status:503,body:"offline"}));
+  await page.evaluate(()=>evaluationQueue.refresh());
+  assert.equal(await details.isVisible(),true);
+  responses.delete("/api/queue");
+  await page.evaluate(()=>evaluationQueue.refresh());
+  assert.equal(await details.isVisible(),false);
+  Object.assign(active,{status:"failed", step:"계산 도구 시작 지연"});
+  queue.items.shift();
+  await page.evaluate(async()=>{await poll();await evaluationQueue.refresh();});
+  assert.match(await details.innerText(),/계산 도구 시작 지연/);
+  assert.equal(await page.locator("#resumeBatch").isVisible(),true);
+  assert.deepEqual(errors,[]);
 });

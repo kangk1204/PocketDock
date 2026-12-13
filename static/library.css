@@ -248,8 +248,52 @@ html:has(#batchNotice[data-pinned]:not([hidden])) {
   padding-block: 8px;
   font-size: 14px;
 }
+#batchDialog button.eval-link {
+  background: none;
+  border: 0;
+  text-align: left;
+  cursor: pointer;
+}
+#batchDialog .eval-queue .eval-open {
+  display: block;
+  margin-top: 4px;
+  white-space: nowrap;
+}
+/* The queue and the detail panel poll separately. Show one set of live figures. */
+#batchDialog button.eval-link[aria-expanded="true"] .eval-meta > :not(.eval-open),
+#batchDialog button.eval-link[aria-expanded="true"] ~ .eval-progress {
+  display: none;
+}
+#batchDialog .eval-item:only-child .eval-viewing {
+  display: none;
+}
+#batchDialog button.eval-link .eval-open::after,
+#batchMonitor [data-close-details]::after {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-3px) rotate(45deg);
+  margin-inline: 7px 2px;
+}
+#batchDialog button[aria-expanded="true"].eval-link .eval-open::after,
+#batchMonitor [data-close-details]::after {
+  transform: rotate(225deg);
+}
+#batchDialog .eval-queue {
+  margin-bottom: 16px;
+}
+#batchMonitor {
+  scroll-margin-block: 16px;
+}
+#batchDialog:is([data-status="loading"], [data-status="submitting"]) :is(#batchContext, #progressPhases, #batchProgress, #progressLog) {
+  display: none;
+}
 #batchDialog #batchContext {
-  margin: 0 0 18px;
+  margin: 4px 0 12px;
+  overflow-wrap: anywhere;
   word-break: keep-all;
 }
 .monitor-heading {
@@ -259,7 +303,13 @@ html:has(#batchNotice[data-pinned]:not([hidden])) {
   justify-content: space-between;
   gap: 6px 12px;
 }
-.monitor-heading > div { flex: 1 1 140px; }
+.monitor-heading #progressStatus {
+  margin-right: auto;
+}
+.monitor-heading [data-close-details] {
+  padding: 6px;
+  font-size: 14px;
+}
 .run-control {
   display: inline-flex;
   align-items: center;
@@ -349,12 +399,26 @@ html:has(#batchNotice[data-pinned]:not([hidden])) {
 }
 .batch-dialog-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   align-items: center;
-  gap: 16px;
-  margin-top: 18px;
-  padding-top: 12px;
+  gap: 10px 16px;
+}
+#batchMonitor:not([hidden]) ~ .batch-dialog-actions {
+  margin-top: 16px;
+  padding-top: 14px;
   border-top: 1px solid var(--line);
+}
+.batch-dialog-actions .run-control {
+  margin-right: auto;
+}
+#batchDialog[data-status="queued"]:has(.eval-queue[open]:not([inert]) .is-selected .eval-cancel) #pauseBatch {
+  display: none;
+}
+@media (max-width: 490px) {
+  .batch-dialog-actions .primary:not([hidden]) {
+    flex-basis: 100%;
+  }
 }
 .batch-dialog-actions .primary {
   width: auto;
