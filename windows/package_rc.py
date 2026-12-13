@@ -49,7 +49,8 @@ def runtime_files():
     if untracked:
         raise ValueError("Untracked application files: " + ", ".join(untracked))
     files = tracked_paths()
-    required = {"receptor_context.py", "static/receptor-context.js", "static/receptor-context.css",
+    required = {"preflight.py", "static/preflight.css", "static/preflight.js",
+                "receptor_context.py", "static/receptor-context.js", "static/receptor-context.css",
                 "analysis_reports.py", "repeat_api.py", "evaluation_worker.py",
                 "static/workbench-report.html", "static/workbench-report.js"}
     if required.difference(files):

@@ -75,6 +75,7 @@ def review(row, accession):
     stats, _ = metadata(kind, sid) if not predicted else ({}, set())
     geometry, pdb = site_geometry(row, accession)
     return dict(
+        selection=geometry["selection"],
         receptor_context=describe(pdb, geometry["selection"], row),
         sid=sid,
         kind=kind,

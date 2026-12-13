@@ -11,6 +11,8 @@
     <script defer src="/static/pocket-review.js"></script>
     <script defer src="/static/vendor/3Dmol-min.js"></script>
     <script defer src="/static/viewer.js"></script>
+    <link rel="stylesheet" href="/static/preflight.css" />
+    <script defer src="/static/preflight.js"></script>
     <script defer src="/static/app.js"></script>
   <script defer src="/static/settings.js"></script>
 </head>
@@ -59,6 +61,7 @@
           </div>
           <div id="matches" class="matches" hidden></div>
           <div id="targetNote" class="note" role="status">사람 단백질을 검색하세요.</div>
+          <div id="compactScope"></div>
           <div class="divider"></div>
           <div class="between">
             <label for="smiles">리간드</label>
@@ -72,13 +75,14 @@
             spellcheck="false"
             placeholder="SMILES 문자열 입력"
           ></textarea>
-          <img id="inputPreview" hidden alt="입력 리간드 2D 구조" style="max-width:100%;height:auto" />
+          <div class="ligand-preview"><img id="inputPreview" hidden alt="입력 리간드 2D 구조" />
           <small id="smilesCheck" role="status" style="overflow-wrap:anywhere"></small>
           <div id="upload" hidden>
             <label class="upload" for="sdf">SDF 파일 선택</label
             ><input id="sdf" type="file" accept=".sdf,.mol" /><span
               id="fileName"
             ></span>
+          </div>
           </div>
           <button id="example" class="textbtn">카페인 예시 입력</button>
           <details id="advanced">
@@ -123,25 +127,20 @@
               전하 상태를 사용합니다.
             </p>
           </details>
-          <button id="launch" class="primary" disabled>
+          <p id="launchNote" class="note" hidden></p>
+          <button id="launch" class="primary" disabled aria-describedby="launchNote">
             ▷ &nbsp; 도킹 실행
           </button>
           <p class="error" id="message" role="status"></p>
         </section>
         <div class="right">
           <section class="card selected" id="autoPanel">
-            <h2>자동 탐색 범위</h2>
-            <p id="coverageText" class="summaryText">
-              표적 단백질을 선택하세요.
-            </p>
-            <p class="note" id="quickReason">
-              단백질명으로 검색하면 표준 서열을 기준으로 구조 품질과 포켓 잔기를
-              먼저 검사합니다.
-            </p>
-            <p class="note">
-              구조 검사와 리간드 접촉 검사를 모두 통과한 포즈 중 대표를
-              표시합니다. 통과한 후보가 없으면 제외 사유를 보여줍니다.
-            </p>
+            <div id="scopeSummary" aria-live="polite"></div>
+            <div id="scopeIntro">
+              <h2>포켓 사전 검사</h2>
+              <p id="coverageText" class="summaryText">표적 단백질을 선택하세요.</p>
+              <p class="note">등록된 구조와 포켓 수, 자동 비교에 쓸 수 있는 후보를 먼저 확인할 수 있습니다.</p>
+            </div>
           </section>
           <div id="autoOutput"></div>
           <div class="right" id="manualView" hidden>

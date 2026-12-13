@@ -18,12 +18,26 @@ let generation = 0,
   pollTimer = null;
 let bestViewer = null,
   scope = null;
+const narrowScope = matchMedia("(max-width: 820px)");
+function placeScope() {
+  (narrowScope.matches ? $("compactScope") : $("autoOutput").parentElement)
+    .insertBefore($("autoPanel"), narrowScope.matches ? null : $("autoOutput"));
+}
+placeScope();
+narrowScope.addEventListener("change", placeScope);
+function selectManual(row) {
+  if (busy || submitting || target?.acc !== row.accession) return;
+  manualSite = {kind:row.kind, sid:row.sid, pocket:row.id};
+  $("runMode").value = "manual";
+  $("advanced").open = true;
+  $("runMode").onchange();
+  $("runMode").focus();
+}
 function automatic() {
   return $("runMode").value !== "manual";
 }
 function modeInfo() {
   const value = $("runMode").value;
-  $("quickReason").hidden = value !== "auto";
   $("manualFields").hidden = automatic();
   $("manualView").hidden = automatic();
   $("autoPanel").hidden = !automatic();
@@ -34,15 +48,14 @@ function modeInfo() {
       : value === "all"
         ? "등록된 모든 후보를 순서대로 시도합니다. 후보가 많으면 오래 걸리며 실행 중 중단할 수 있습니다."
         : "직접 고른 구조와 포켓 한 곳에 도킹합니다.";
-  $("coverageText").textContent =
-    scope && target
-      ? (target.symbol || target.acc) +
-        " · 구조 " +
-        scope.structures.toLocaleString() +
-        "개 · 포켓 후보 " +
-        scope.pockets.toLocaleString() +
-        "개"
-      : "표적 단백질을 선택하세요.";
+  $("scopeIntro").hidden = !!scope || !!target;
+  if (automatic() || !geo) $("launchNote").hidden = true;
+  if (target && automatic() && scope?.passed === 0) {
+    $("launchNote").hidden = false;
+    $("launchNote").textContent = scope.pockets
+      ? "사전 통과 0개 · 포켓 목록에서 직접 선택하거나 표적을 변경하세요."
+      : "등록된 포켓이 없습니다.";
+  }
   if (
     busy &&
     $("progressPanel").dataset.active === "true" &&
@@ -364,12 +377,13 @@ function updateLaunch() {
   $("launch").disabled =
     busy ||
     submitting ||
-    (automatic() ? !target || !scope : !geo) ||
+    (automatic() ? !target || !scope?.passed : !geo) ||
     !ligand || checkedLigand !== ligand ||
     !$("exhaust").checkValidity() ||
     !$("padding").checkValidity();
 }
 function clearSite() {
+  if (!automatic()) $("launchNote").hidden = true;
   showPocketReview();
   $("metricLabel").textContent = "HOTPocket 점수";
   selected = null;
@@ -450,6 +464,9 @@ async function choosePocket(index) {
     const value = await api("/api/geometry/" + target.acc + "/" + row.id);
     if (stamp !== generation) return;
     geo = value;
+    $("launchNote").hidden = false;
+    $("launchNote").textContent = (row.exclusion ? "사전 제외 · " + row.exclusion + ". " : "") +
+      "직접 선택은 자동 비교의 품질 검사를 생략합니다.";
     showPocketReview(target.acc, row.id);
     $("mResidues").textContent = geo.selection.length + "개";
     const observed = row.method === "BioLiP2";
@@ -550,6 +567,7 @@ async function chooseTarget(row, preferred, restoring = false) {
   if (target !== row) manualSite = null;
   target = row;
   scope = null;
+  Preflight.reset("포켓 사전 검사 중…");
   modeInfo();
   if (!restoring) resetResults();
   clearSite();
@@ -564,7 +582,9 @@ async function chooseTarget(row, preferred, restoring = false) {
   try {
     const counts = await api("/api/coverage/" + row.acc);
     if (stamp !== generation) return;
+    if (!Preflight.valid(counts, row.acc)) throw Error("표적의 사전 검사 정보를 확인할 수 없습니다. 다시 선택하세요.");
     scope = counts;
+    Preflight.render(scope, selectManual);
     modeInfo();
     updateLaunch();
     if (automatic()) return;
@@ -593,7 +613,10 @@ async function chooseTarget(row, preferred, restoring = false) {
       await chooseStructure($("struc").selectedIndex, saved?.pocket);
     }
   } catch (e) {
-    if (stamp === generation) $("message").textContent = e.message;
+    if (stamp === generation) {
+      if (!scope) Preflight.reset("사전 검사 정보를 불러오지 못했습니다.");
+      $("message").textContent = e.message;
+    }
   }
 }
 $("runMode").onchange = () => {
@@ -609,6 +632,7 @@ $("search").oninput = () => {
   ++generation;
   target = null;
   scope = null;
+  Preflight.reset();
   modeInfo();
   resetResults();
   clearSite();
@@ -1133,7 +1157,9 @@ async function observe(id) {
     }
     if (["failed", "cancelled", "no_match"].includes(job.status)) {
       body.prepend(el("p", runLabel(record), "note"));
-      if (job.error) body.append(el("div", job.error, "error"));
+      if (job.status === "no_match" && job.screen?.docked === 0 && job.screen.catalog_passed == null)
+        body.append(el("p", "도킹을 시작하지 않아 점수가 없습니다.", "note"));
+      if (job.error) body.append(el("div", job.error, job.status === "failed" ? "error" : "note"));
       if (job.screen)
         body.append(fileLink(id, "comparison.csv", "비교 내역 CSV"));
       return;
@@ -1297,7 +1323,7 @@ async function submitPending(pending, delay = 2000) {
   }
 }
 $("launch").onclick = async () => {
-  if (busy || submitting || !target || (!automatic() && !selected)) return;
+  if ($("launch").disabled || busy || submitting || !target || (!automatic() && !selected)) return;
   if (!automatic() && (!geo || pockets[$("pocket").selectedIndex]?.id !== selected.id ||
       structures[$("struc").selectedIndex]?.sid !== selected.sid)) {
     $("message").textContent = "선택한 구조와 포켓을 다시 확인하세요.";

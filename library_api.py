@@ -20,6 +20,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
 import library_runs as runs
+import preflight
 from library_catalog import (
     CATEGORIES,
     DIR,
@@ -261,6 +262,8 @@ def register(app, queue, slots, worker=runs.run):
                 continue
             eligible.append(row)
 
+        if not eligible:
+            preflight.require_pass(preflight.coverage(accession))
         qualified = []
         inspected = 0
         unavailable = 0
@@ -458,6 +461,10 @@ def register(app, queue, slots, worker=runs.run):
         p = req.model_dump(exclude={"request_id"})
         catalogue(p["version"], p["category"], p["profile"])
         p["cpu"] = queue.preferences.threads()
+        if p["pocket"] is None:
+            preflight.require_pass(preflight.coverage(p["accession"]))
+        else:
+            catalog_check(runs.site_row(p["accession"], p["pocket"]))
         rs = runs.members(p)
         n = len(rs) if p["strategy"] == "full" else min(len(rs), p["budget"])
         with runs.database() as db:
@@ -519,8 +526,8 @@ def register(app, queue, slots, worker=runs.run):
             p["recommendation"] = choice
         if p["pocket"] is not None:
             runs.fixed_site(p)
-        elif not candidates(p["accession"]):
-            raise HTTPException(422, "이 표적의 구조·포켓 후보가 없습니다.")
+        else:
+            preflight.require_pass(preflight.coverage(p["accession"]))
         with lock:
             with runs.database() as db:
                 if db.execute("SELECT 1 FROM runs WHERE id=?", (job,)).fetchone():

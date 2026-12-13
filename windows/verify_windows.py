@@ -100,6 +100,13 @@ def main():
     )
     check("server", server)
     check("target_identity", target_identity)
+    def pocket_preflight():
+        info = read_api("coverage/Q02413")
+        return (info["accession"] == "Q02413" and info["pockets"] == info["passed"] + info["excluded"]
+                and info["excluded"] == sum(item["count"] for item in info["reasons"])
+                and info["pockets"] > 0)
+
+    check("pocket_preflight", pocket_preflight)
     check("desktop_shortcut", lambda: shortcut_ok(home))
     check("library_6814", library)
     check("projects", lambda: isinstance(read_api("projects")["items"], list))

@@ -1,0 +1,90 @@
+/* The workbench keeps target, verdict and action together on short screens. */
+#workHeading { margin: 18px 0 16px; align-items: center }
+#workHeading h1 { margin: 0; font-size: clamp(26px, 2.2vw, 32px); letter-spacing: -.04em }
+#workspace { align-items: start; gap: 18px }
+#workspace .config { padding: 18px 20px; min-width: 0 }
+#workspace .sectionTitle { margin-bottom: 12px }
+#workspace .divider { margin: 12px 0 }
+#workspace label { font-size: 14px }
+#workspace .note, #example, #advanced summary { font-size: 14px }
+#targetNote { margin: 6px 0; line-height: 1.45 }
+#workspace #smiles { min-height: 56px; height: 58px; padding: 7px 10px; display:block }
+#advanced { margin: 12px 0; padding: 10px 0 }
+#launch { min-height: 44px }
+#launchNote { color: #8b5019; margin: 8px 0; line-height: 1.5 }
+.ligand-preview { display: flex; align-items: center; gap: 12px }
+#inputPreview { width: min(39%, 145px); max-height: 84px; object-fit: contain }
+#smilesCheck { color: var(--muted); font-size: 13px; min-width: 0 }
+#scopeIntro .summaryText { margin-bottom: 4px }
+#scopeIntro .note { margin-top: 0 }
+#scopeSummary { --tone:#08675a; --soft:#e8f5ef; overflow-wrap: anywhere; min-width: 0 }
+#scopeSummary[data-pass="false"] { --tone:#8a4b0e; --soft:#fff3df }
+.pf-top, .pf-pages, .pf-actions { display:flex; align-items:center; gap:12px; flex-wrap:wrap }
+.pf-top, .pf-pages { justify-content:space-between }
+.pf-badge { padding:4px 10px; color:var(--tone); background:var(--soft); font-size:13px; font-weight:700; border-radius:6px }
+.pf-id { margin:6px 0 16px; color:var(--muted); font-size:14px }
+.pf-counts { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); border-block:1px solid var(--line); padding:16px 0 }
+.pf-counts > div { padding-inline:clamp(10px, 2vw, 30px); color:var(--muted); font-size:14px }
+.pf-counts > div + div { border-left:1px solid var(--line) }
+.pf-counts span { display:block }
+.pf-counts strong { font-size:clamp(23px,2vw,28px); color:var(--ink); margin-right:3px; font-variant-numeric:tabular-nums }
+.pf-counts > div:last-child, .pf-counts > div:last-child strong { color:var(--tone) }
+.pf-verdict { color:var(--tone); font-weight:620; margin:14px 0; word-break:keep-all }
+#scopeSummary details { border:0; background:#f5f8f7; padding:12px 15px; border-radius:9px; margin:12px 0 16px }
+#scopeSummary summary { font-size:14px }
+#scopeSummary details button { width:100%; display:flex; justify-content:space-between; align-items:center; gap:10px; background:none; border:0; text-align:left; color:var(--ink); cursor:pointer; padding:9px 0; font-size:14px; border-bottom:1px solid var(--line) }
+#scopeSummary details button strong { color:var(--tone); white-space:nowrap }
+#scopeSummary small { display:block; color:var(--muted); font-size:13px }
+#scopeSummary details small { margin-top:10px }
+.pf-browser button, .pf-actions button { padding:8px 14px; border:1px solid #90b8af; border-radius:8px; color:#076358; background:white; font-weight:600; font-size:14px; cursor:pointer }
+.pf-actions button:hover, .pf-browser button:enabled:hover { background:#e9f7f3 }
+.pf-browser button:disabled { opacity:.55; cursor:default }
+.pf-browser { width:min(1160px,96vw); max-width:96vw; max-height:94dvh; padding:22px; color:var(--ink); border:0; border-radius:15px; overscroll-behavior:contain }
+.pf-browser::backdrop { background:#112f34a6 }
+.pf-browser h2 { flex:1; min-width:0; overflow-wrap:anywhere }
+.pf-tools { display:grid; grid-template-columns: minmax(0,1fr) minmax(0,.75fr) auto; gap:12px; margin-top:16px; align-items:center }
+.pf-tools a { color:var(--teal); font-weight:650; font-size:14px }
+.pf-tools a:not([href]) { opacity:.5 }
+.pf-browser .note { font-size:14px }
+.pf-body { display:grid; grid-template-columns:minmax(0,1.4fr) minmax(0,1fr); gap:18px; font-size:14px }
+.pf-scroll { overflow:auto; max-height:52vh; border:1px solid var(--line); border-radius:9px }
+.pf-scroll table { border-collapse:separate; border-spacing:0; width:100%; table-layout:fixed; font-size:13px; overflow-wrap:anywhere }
+.pf-scroll th,.pf-scroll td { text-align:left; padding:9px 7px; border-bottom:1px solid var(--line) }
+.pf-scroll th { background:#f1f6f4; position:sticky; top:0; z-index:1 }
+.pf-scroll th:nth-child(1) { width:17% }
+.pf-scroll th:nth-child(2) { width:23% }
+.pf-scroll th:nth-child(3), .pf-scroll th:nth-child(4) { width:16% }
+.pf-scroll button { border:0; padding:3px 0; background:transparent; font-size:inherit; overflow-wrap:anywhere }
+.pf-scroll [aria-sort="ascending"] button::after { content:" ↑" }
+.pf-scroll [aria-sort="descending"] button::after { content:" ↓" }
+.pf-scroll small { display:block; color:var(--muted); font-size:12px }
+.pf-scroll tbody tr { cursor:pointer }
+.pf-scroll tbody tr:hover, .pf-scroll tr:has([aria-pressed="true"]) { background:#e6f4ee }
+.pf-pages { margin-top:12px; font-variant-numeric:tabular-nums }
+.pf-preview { background:#f3f7f5; border-radius:10px; padding:16px; overflow-wrap:anywhere }
+#pfScene { position:relative; overflow:hidden; height:clamp(210px,34vh,390px); border-radius:8px; margin-top:12px }
+.library-page .library-heading { min-height:116px; padding-block:20px; margin-top:20px }
+.library-page .library-heading h1 { font-size:clamp(26px,2.2vw,32px) }
+.library-page #scopeSummary { border-left:3px solid var(--tone); padding:0 0 0 14px }
+.library-page #scopeSummary h2 { font-size:16px; margin:0 }
+.library-page .pf-counts { padding:8px 0 }
+.library-page .pf-counts strong { font-size:21px }
+.library-page .pf-counts > div { padding-inline:10px }
+.library-page .pf-id, .library-page .pf-verdict { margin:7px 0; font-size:14px }
+@media(min-width:821px) {
+  #workspace { grid-template-columns: minmax(312px,36fr) minmax(0,64fr) }
+}
+@media(max-width:820px) {
+  #workspace { grid-template-columns:minmax(0,1fr) }
+  #compactScope #autoPanel { padding:12px 0 0; border:0; box-shadow:none }
+  #compactScope #autoPanel:has(#scopeIntro:not([hidden])) { display:none }
+  .pf-body { grid-template-columns:minmax(0,1fr) }
+  .pf-scroll { max-height:32vh }
+  .pf-tools { grid-template-columns:minmax(0,1fr) }
+  .pf-browser { padding:14px }
+  .pf-pages button { font-size:12px; padding:6px }
+  .pf-scroll th,.pf-scroll td { padding:8px 4px; font-size:12px }
+  .pf-scroll small { font-size:11px }
+  .pf-counts > div, .library-page .pf-counts > div { padding-inline:5px; font-size:12px }
+  .pf-counts strong, .library-page .pf-counts strong { font-size:19px }
+}

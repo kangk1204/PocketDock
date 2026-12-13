@@ -1,0 +1,102 @@
+const {test,before,after} = require("node:test");
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const {chromium} = require("playwright-core");
+const base = "http://127.0.0.1:18335";
+let browser;
+before(async () => { browser = await chromium.launch({channel:"chrome"}); });
+after(async () => { await browser.close(); });
+const identity = {symbol:"DSG1", protein:"Desmoglein-1", accession:"Q02413"};
+const summary = {...identity, structures:1, kinds:["AF2"], pockets:14, passed:0, excluded:14,
+  reasons:[{reason:"score",count:9},{reason:"pLDDT",count:5}]};
+async function fixture(t) {
+  const page = await browser.newPage({viewport:{width:1280,height:720}});
+  t.after(()=>page.close());
+  page.setDefaultTimeout(5000);
+  const errors = [], calls = [], routes = new Map();
+  page.on("pageerror",e=>errors.push(e.message));
+  await page.routeWebSocket(/\/api\/tabs/,()=>{});
+  await page.route("**/*",r=>{
+    const u = new URL(r.request().url()), p = u.pathname;
+    const file = {"/":"index.html","/library":"library.html"}[p];
+    if (file || p.startsWith("/static/")) return r.fulfill({path:path.join(__dirname,"../static",file||p.slice(8))});
+    calls.push(p);
+    if (routes.has(p)) return routes.get(p)(r,u);
+    const json = {
+      "/api/queue":{items:[],capacity:100,preferences:{}},
+      "/api/proteins":u.searchParams.get("q")==="DSG1"?[{...identity,acc:"Q02413",available:true,auto_select:true}]:[],
+      "/api/coverage/Q02413":summary,
+      "/api/smiles-preview":{svg:'<svg xmlns="http://www.w3.org/2000/svg"/>',atoms:14,smiles:"caffeine"},
+      "/api/library/build-status":{stage:"unavailable"}
+    }[p] || [];
+    return r.fulfill({json});
+  });
+  return {page,errors,calls,routes};
+}
+test("Zero eligible sites stop automatic jobs and coordinate requests until a specific row is opened",async t=>{
+  const {page,calls,errors,routes}=await fixture(t);
+  const row={accession:"Q02413",kind:"AF2",sid:"Q02413",id:17,residue_count:9,reason:"score",method:"test",confidence:77};
+  routes.set("/api/preflight/Q02413",(r,u)=>r.fulfill({json:{accession:"Q02413",items:[row],matches:1}}));
+  await page.goto(base);
+  await page.fill("#search","DSG1");
+  await page.click("#matches button");
+  await page.click("#example");
+  await page.waitForSelector("#inputPreview");
+  await page.waitForSelector("#scopeSummary details[open]");
+  assert.ok(await page.isDisabled("#launch"));
+  const box=await page.locator("#launch").boundingBox();
+  assert.ok(box.y+box.height<=720);
+  await page.locator("#scopeSummary details button").first().click();
+  await page.waitForSelector(".pf-scroll tbody tr");
+  assert.match(await page.getAttribute('[data-pf=csv]',"href"),/exclusion=score.*download=true/);
+  assert.ok(!calls.some(p=>/api\/(review|structure|jobs)/.test(p)));
+  await page.locator(".pf-scroll tbody tr").click();
+  await page.getByText(/좌표를 확인하지 못했습니다/).waitFor();
+  assert.equal(await page.locator("[data-pf=actions] button").count(),0);
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({width:390,height:844});
+  await page.waitForSelector("#compactScope .pf-counts");
+  assert.ok(await page.evaluate(()=>document.body.scrollWidth<=390));
+  await page.locator("#advanced summary").click();
+  await page.selectOption("#runMode","all");
+  await page.waitForSelector("#scopeSummary details[open]");
+  assert.ok(await page.isDisabled("#launch"));
+  assert.deepEqual(errors,[]);
+});
+test("Every Library mode stops on a zero-pass target before a recommendation or estimate",async t=>{
+  const {page,calls,errors}=await fixture(t);
+  await page.goto(base+"/library");
+  for(const mode of ["smart","auto","single"]){
+    await page.evaluate(async mode=>{
+      document.getElementById("preset").value="";
+      document.getElementById("libProtein").value="DSG1";
+      document.getElementById("siteMode").value=mode;
+      await lookupTarget(0);
+    },mode);
+    assert.match(await page.textContent("#scopeSummary"),/사전 통과0개/);
+    assert.ok(await page.isDisabled("#libLaunch"));
+  }
+  assert.ok(!calls.some(p=>/recommended\/Q02413|structures\/Q02413|library\/estimate/.test(p)));
+  assert.deepEqual(errors,[]);
+});
+test("A late preflight cannot enable a different protein",async t=>{
+  const {page,routes,errors}=await fixture(t);
+  let release;
+  const slow = new Promise(resolve=>{release=resolve;});
+  routes.set("/api/coverage/Q02413",async r=>{
+    await slow;
+    await r.fulfill({json:{...summary,passed:14,excluded:0,reasons:[]}});
+  });
+  await page.goto(base);
+  const request=page.waitForRequest(r=>r.url().includes("coverage/Q02413"));
+  await page.fill("#search","DSG1");
+  await page.click("#matches button");
+  await request;
+  await page.fill("#search","SPP1");
+  const done=page.waitForResponse(r=>r.url().includes("coverage/Q02413"));
+  release();
+  await (await done).finished();
+  assert.ok(await page.isDisabled("#launch"));
+  assert.equal(await page.locator(".pf-counts").count(),0);
+  assert.deepEqual(errors,[]);
+});

@@ -38,6 +38,7 @@ COLUMNS = [
     "label",
     "score",
     "status",
+    "stage",
     "experimental_method",
     "resolution",
     "rfree",
@@ -166,6 +167,20 @@ def read_candidate(folder, accession, entry):
     return view
 
 
+def outcome(summary):
+    if summary["stopped"]:
+        return "비교 중단"
+    if summary["download_failed"]:
+        return "구조 파일을 받지 못한 후보가 있습니다. 연결을 확인하고 다시 시도하세요."
+    if summary["failed"]:
+        return "계산 중 오류가 발생했고 통과한 포즈가 없습니다."
+    if not summary["catalog_passed"]:
+        return "사전 검사를 통과한 포켓이 없어 도킹을 시작하지 않았습니다."
+    if not summary["docked"]:
+        return "검사한 구조에서 사용할 포켓을 찾지 못해 도킹을 시작하지 않았습니다."
+    return "도킹한 포즈 중 접촉과 충돌 기준을 통과한 포즈가 없습니다."
+
+
 def screen(folder, req, diameter, *, candidate_rows=None, batch_progress=None):
     def notify(step, **info):
         if batch_progress is None:
@@ -184,6 +199,8 @@ def screen(folder, req, diameter, *, candidate_rows=None, batch_progress=None):
         attempted=0,
         completed=0,
         failed=0,
+        download_failed=0,
+        catalog_passed=0,
         excluded=0,
         docked=0,
         inspected=0,
@@ -211,7 +228,10 @@ def screen(folder, req, diameter, *, candidate_rows=None, batch_progress=None):
         previous = None
         prep_error = None
 
-        def reject(row, exc, metrics=None):
+        def reject(row, exc, stage, metrics=None):
+            if isinstance(exc, requests.RequestException):
+                summary["download_failed"] += 1
+                stage = "download"
             excluded = isinstance(exc, Excluded)
             summary["excluded" if excluded else "failed"] += 1
             if excluded:
@@ -221,7 +241,7 @@ def screen(folder, req, diameter, *, candidate_rows=None, batch_progress=None):
                     row,
                     **(metrics or {}),
                     status="excluded" if excluded else "failed",
-                    detail=str(exc)[:500],
+                    stage=stage, detail=str(exc)[:500],
                 )
             )
             f.flush()
@@ -238,7 +258,8 @@ def screen(folder, req, diameter, *, candidate_rows=None, batch_progress=None):
                 eligible.append(row)
             except Excluded as exc:
                 summary["attempted"] += 1
-                reject(row, exc)
+                reject(row, exc, "catalog")
+        summary["catalog_passed"] = len(eligible)
 
         def qualified():
             # Rank several inspected structures before spending time on a Vina run.
@@ -258,8 +279,8 @@ def screen(folder, req, diameter, *, candidate_rows=None, batch_progress=None):
                 )
                 try:
                     site = inspect_site(row, req["accession"])
-                except (ValueError, RuntimeError, requests.RequestException) as exc:
-                    reject(row, exc)
+                except (ValueError, RuntimeError, OSError, requests.RequestException) as exc:
+                    reject(row, exc, "structure")
                     continue
                 pending[row["id"]] = (row, site[0])
                 if not quick:
@@ -282,6 +303,7 @@ def screen(folder, req, diameter, *, candidate_rows=None, batch_progress=None):
                 screen=summary,
             )
             key = (row["kind"], sid)
+            stage = "prepare"
             try:
                 if key != previous:
                     previous = key
@@ -297,6 +319,7 @@ def screen(folder, req, diameter, *, candidate_rows=None, batch_progress=None):
                     except (ValueError, subprocess.TimeoutExpired) as exc:
                         prep_error = str(exc)
                         raise
+                stage = "docking"
                 summary["docked"] += 1
                 label = f"{sid.upper()} · {row['method']} {row['label']}"
                 (work / "vina.log").unlink(missing_ok=True)
@@ -312,6 +335,7 @@ def screen(folder, req, diameter, *, candidate_rows=None, batch_progress=None):
                     phase="compute",
                     screen=summary,
                 )
+                stage = "pose"
                 select_poses(work, result, site, prepared)
             except (
                 ValueError,
@@ -319,7 +343,7 @@ def screen(folder, req, diameter, *, candidate_rows=None, batch_progress=None):
                 requests.RequestException,
                 subprocess.TimeoutExpired,
             ) as exc:
-                reject(row, exc, site[0])
+                reject(row, exc, stage, site[0])
                 continue
             dispersion = pose_dispersion(work / "poses.pdbqt", len(result["energies"]))
             result["quality"].update(dispersion)
@@ -329,7 +353,7 @@ def screen(folder, req, diameter, *, candidate_rows=None, batch_progress=None):
             note, reference, overlap = columns(result["receptor_context"])
             summary["completed"] += 1
             write_record(
-                dict(row, **result["quality"], status="complete", vina_kcal_mol=score,
+                dict(row, **result["quality"], status="complete", stage="pose", vina_kcal_mol=score,
                      context_summary=note, reference_ligand=reference, overlap_components=overlap)
             )
             f.flush()
@@ -357,7 +381,7 @@ def screen(folder, req, diameter, *, candidate_rows=None, batch_progress=None):
                 dict(
                     row,
                     **metrics,
-                    status="qualified_not_run",
+                    status="qualified_not_run", stage="structure",
                     detail="좌표 검사 통과 · 비교 예산 또는 중단으로 미실행",
                 )
             )
@@ -377,9 +401,9 @@ def screen(folder, req, diameter, *, candidate_rows=None, batch_progress=None):
             "cancelled"
             if summary["stopped"]
             else ("failed" if summary["failed"] else "no_match"),
-            "비교 중단" if summary["stopped"] else "추천할 후보 없음",
+            outcome(summary),
             screen=summary,
-            error="검사한 후보 중 추천할 포즈가 없습니다. 제외·실패 사유는 비교 CSV에서 확인하세요.",
+            error="단계별 사유를 비교 내역 CSV에서 확인하세요." if not summary["stopped"] else "",
         )
         return
     best["comparison"] = dict(

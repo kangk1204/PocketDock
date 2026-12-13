@@ -236,6 +236,15 @@ async function estimate() {
   $("libLaunch").disabled = true;
   $("sampleHint").hidden = true;
   if (stopSiteWait) return;
+  if (p.accession && (panelScope?.accession !== p.accession || !panelScope.passed)) {
+    $("estimate").textContent = panelScope?.passed === 0 ? "사전 통과 0개 · 다른 표적을 선택하세요." : "표적의 사전 검사를 확인하세요.";
+    return;
+  }
+  const exclusion = p.pocket && $("pockets").selectedOptions[0]?.dataset.exclusion;
+  if (exclusion) {
+    $("estimate").textContent = "사전 제외 · " + exclusion + ". 다른 포켓을 선택하세요.";
+    return;
+  }
   $("budget").disabled = p.strategy === "full";
   $("budgetHelp").textContent = p.strategy === "full"
     ? "전수 도킹은 전체를 처리합니다. 수를 제한하려면 다양성 표본 또는 계층 탐색을 선택하세요."
@@ -512,7 +521,7 @@ async function selectCommonSite(acc) {
   }
 }
 
-let manualTarget;
+let manualTarget, panelScope;
 function reviewSelection() {
   const single = $("siteMode").value === "single";
   const pocket = $("pockets").value;
@@ -524,6 +533,8 @@ function reviewSelection() {
 async function lookupTarget(level, recommendation) {
   showPocketReview();
   const v = nextTarget();
+  panelScope = null;
+  Preflight.reset();
   ++estimateRev;
   $("libLaunch").disabled = true;
   $("siteReason").textContent = "";
@@ -603,7 +614,21 @@ async function lookupTarget(level, recommendation) {
         pdb && $("siteMode").value !== "single" && "구조를 지정하려면 단일 포켓 고정을 선택하세요. 현재는 이 단백질의 다른 구조도 사용합니다."
       ].filter(Boolean).join(" · "));
     }
-    if (!acc || $("siteMode").value === "auto") return;
+    if (!acc) return;
+    Preflight.reset("포켓 사전 검사 중…");
+    const counts = await fetch("/api/coverage/" + acc);
+    const info = await counts.json();
+    if (v !== targetRev) return;
+    if (!counts.ok || !Preflight.valid(info, acc)) throw Error("포켓 정보를 확인하지 못했습니다. 표적을 다시 선택하세요.");
+    panelScope = info;
+    Preflight.render(info);
+    $("recommendSite").disabled = !info.passed;
+    if (!info.passed) {
+      setText("smartTitle", "공통 포켓을 선정할 수 없습니다.");
+      if ($("siteMode").value === "single") $("structures").replaceChildren();
+      return;
+    }
+    if ($("siteMode").value === "auto") return;
     if ($("siteMode").value === "smart") {
       try {
         const chosen = await selectCommonSite(acc);
@@ -646,7 +671,11 @@ async function lookupTarget(level, recommendation) {
     if (v !== targetRev) return;
     if (!resp.ok) throw Error(data.detail);
     $("pockets").replaceChildren(
-      ...data.map((r) => opt(r.id, r.method + " · " + r.label)),
+      ...data.map(r => {
+        const item = opt(r.id, r.method + " · " + r.label + " · #" + r.id + (r.exclusion ? " · 사전 제외" : ""));
+        item.dataset.exclusion = r.exclusion || "";
+        return item;
+      }),
     );
     if (!data.length) setText("siteReason", "이 구조에서 확인된 포켓이 없습니다. 다른 구조를 선택하세요.");
     const wanted = recommendation?.pocket ?? (level <= 1 ? saved?.pocket : null);
@@ -660,7 +689,10 @@ async function lookupTarget(level, recommendation) {
     if (level <= 1 && data.some((r) => r.id === presetPocket))
       $("pockets").value = presetPocket;
   } catch (e) {
-    if (v === targetRev) error(e);
+    if (v === targetRev) {
+      if (!panelScope) Preflight.reset("포켓 정보를 불러오지 못했습니다.");
+      error(e);
+    }
   } finally {
     if (v === targetRev) {
       if ($("siteMode").value !== "auto") reviewSelection();
@@ -1445,6 +1477,8 @@ $("preset").onchange = () => {
 const searchLibraryTarget = debounce(() => { if (!$("preset").value) lookupTarget(0); }, 250);
 $("libProtein").oninput = () => {
   manualTarget = null;
+  panelScope = null;
+  Preflight.reset();
   showPocketReview();
   setText("targetMessage", "");
   nextTarget();
@@ -1460,7 +1494,7 @@ $("libProtein").oninput = () => {
 $("recommendSite").onclick = async () => {
   const a = accession(),
     serial = nextTarget();
-  if (!a) return;
+  if (!a || panelScope?.accession !== a || !panelScope.passed) return;
   ++estimateRev;
   $("libLaunch").disabled = true;
   $("recommendSite").disabled = true;

@@ -23,6 +23,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 import analysis_reports
 import library_api
 import library_runs
+import preflight
 import projects
 import repeat_api
 from catalog import DB, ROOT, connect
@@ -341,7 +342,8 @@ def pockets(accession: str, kind: str, sid: str):
             (kind, sid),
         )
         return [
-            dict(r) for r in rows if matches(r, resmap, targets, accession, ligands)
+            dict(r, exclusion=preflight.reason(r))
+            for r in rows if matches(r, resmap, targets, accession, ligands)
         ]
 
 
@@ -455,8 +457,8 @@ def submit(req: Run):
         geometry(req.accession, req.pocket)
     elif req.pocket is not None:
         raise HTTPException(422, "자동 도킹에서는 포켓을 시스템이 선택합니다.")
-    elif not coverage(req.accession)["pockets"]:
-        raise HTTPException(404, "도킹할 후보가 없는 표적입니다.")
+    else:
+        preflight.require_pass(coverage(req.accession))
     with jobs_lock:
         if existing_request(folder, payload):
             return {"id": folder.name}
@@ -545,15 +547,12 @@ def status(job: uuid.UUID):
     return data
 
 
+preflight.register(app)
+
+
 @app.get("/api/coverage/{accession}")
 def coverage(accession: str):
-    with closing(connect()) as db:
-        row = db.execute(
-            """SELECT count(*) AS pockets,count(DISTINCT s.kind||':'||s.sid) AS structures
-                          FROM structures s JOIN pockets p USING(kind,sid) WHERE s.acc=?""",
-            (accession,),
-        ).fetchone()
-    return dict(row)
+    return preflight.coverage(accession)
 
 
 @app.post("/api/jobs/{job}/cancel")

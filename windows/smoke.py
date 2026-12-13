@@ -23,7 +23,7 @@ def check(root):
 
         if Preferences().threads(8) != 4:
             raise RuntimeError("Unexpected CPU default")
-        for asset in ("receptor-context.js", "receptor-context.css", "settings.js", "evaluation-queue.js", "workbench-report.html", "workbench-report.js"):
+        for asset in ("preflight.js", "preflight.css", "receptor-context.js", "receptor-context.css", "settings.js", "evaluation-queue.js", "workbench-report.html", "workbench-report.js"):
             if not (root / "static" / asset).is_file():
                 raise RuntimeError(f"Missing {asset}")
         for module in (app, receptor_context, evaluation_worker, catalog, screening, structures):
@@ -46,6 +46,20 @@ def check(root):
                 or hits[0]["available"] or any(h["auto_select"] for h in hits)):
             raise RuntimeError("Ambiguous target selected automatically")
         print("Packaged target identity OK")
+        with sqlite3.connect(catalog.DB) as disk:
+            disk.executescript("""
+                CREATE TABLE proteins(acc, genes, name);
+                CREATE TABLE structures(acc, kind, sid);
+                CREATE TABLE pockets(id, kind, sid, method, label, score, confidence, residues);
+                INSERT INTO proteins VALUES ('Q02413','DSG1','Desmoglein-1');
+                INSERT INTO structures VALUES ('Q02413','AF2','Q02413');
+                INSERT INTO pockets VALUES (1,'AF2','Q02413','prank','1',0.6,75,'a b c d e');
+            """)
+        disk.close()
+        counts = app.coverage("Q02413")
+        if counts["passed"] != 0 or counts["excluded"] != 1:
+            raise RuntimeError("Unexpected preflight result")
+        print("Packaged pocket preflight OK")
         path = Path(data).resolve() / "cache" / "4nr8.cif"
         url = "https://files.rcsb.org/download/4NR8.cif"
         content = b"data_4NR8\n_entry.id 4NR8\n"

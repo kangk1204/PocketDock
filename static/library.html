@@ -14,6 +14,10 @@
     <script defer src="/static/library-pose.js"></script>
     <script defer src="/static/library-help.js"></script>
     <script defer src="/static/compound-facts.js"></script>
+    <link rel="stylesheet" href="/static/preflight.css" />
+    <script defer src="/static/vendor/3Dmol-min.js"></script>
+    <script defer src="/static/viewer.js"></script>
+    <script defer src="/static/preflight.js"></script>
     <script defer src="/static/library.js"></script>
   <script defer src="/static/settings.js"></script>
 </head>
@@ -161,6 +165,7 @@
                 /><select id="targetHits" aria-label="표적 선택"></select>
                 <p class="note" id="targetMessage" role="status"></p>
               </div>
+              <div id="scopeSummary" aria-live="polite" hidden></div>
               <div id="smartSite" hidden>
                 <div role="status">
                   <strong id="smartTitle"></strong>

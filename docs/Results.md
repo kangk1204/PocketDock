@@ -2,6 +2,12 @@
 
 [Back to PocketDock](../README.md) · [한국어](Reference-KO.md#화면과-결과-확인)
 
+## Check the pocket first
+
+Choose the human target and check its UniProt ID. **포켓 후보** counts catalog entries. **사전 통과** counts those that pass the first check. Select **포켓 목록 보기** to search all entries, inspect a structure, or export the full filtered list to CSV.
+
+For DSG1 (Q02413), the current catalog has 14 candidates. Nine fail the predicted pocket score check and five more fail the mean pLDDT check. Zero pass, so no automatic docking runs. This gives no evidence about caffeine binding. Workbench lets you inspect an individual mapped pocket with **이 포켓 직접 선택**. Manual results skip the automatic quality checks. Library runs always use standard checks.
+
 ## One compound
 
 Open **연구노트** (Research notes). Under **실행 기록** (Run history), **전체** (All) shows both Workbench and Library runs. Choose **워크벤치** (Workbench) to see single-compound runs and select **결과 보기** (View results). A **pose** is the predicted position and orientation of the compound in a protein pocket. Check the protein and pocket IDs before comparing poses.
