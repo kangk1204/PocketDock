@@ -35,13 +35,16 @@ log = logging.getLogger(__name__)
 def destination(kind, job, *, original=False):
     # Keep old downloads available when a user requests an annotated copy.
     suffix = UUID(job).hex + ".zip"
+    # Workbench review3 wrote conflicting frozen panes on the structure sheet.
+    revision = 4 if kind == "workbench" else 3
     if original:
-        for prefix in ("review2-", "review1-", ""):
+        for number in reversed(range(revision)):
+            prefix = f"review{number}-" if number else ""
             previous = REPORTS / f"PocketDock-{kind}-{prefix}{suffix}"
             if previous.is_file():
                 return previous
         return REPORTS / f"PocketDock-{kind}-{suffix}"
-    return REPORTS / f"PocketDock-{kind}-review3-{suffix}"
+    return REPORTS / f"PocketDock-{kind}-review{revision}-{suffix}"
 
 
 def status(kind, job):
@@ -165,7 +168,9 @@ def workbench_bundle(job, view):
         ws.column_dimensions["A"].width = 32
         if ws in (sheet, scores):
             ws.column_dimensions["B"].width = 76
-        ws.freeze_panes = "A2"
+        # Reassigning freeze_panes leaves stale pane selections in openpyxl.
+        if ws.freeze_panes is None:
+            ws.freeze_panes = "A2"
         for cell in ws[1]:
             cell.fill = PatternFill("solid", fgColor="116558")
             cell.font = Font(bold=True, color="FFFFFF")

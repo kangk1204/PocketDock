@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
+from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 from openpyxl import load_workbook
@@ -17,6 +18,17 @@ from library_excel import archive_workbook, member_workbook, result_workbook
 class ExcelGuideTests(TestCase):
     def read(self, payload, data_sheets):
         book = load_workbook(BytesIO(payload))
+        # Excel repairs conflicting pane selections even if openpyxl reads them.
+        with ZipFile(BytesIO(payload)) as archive:
+            for index, ws in enumerate(book, 1):
+                xml = ET.fromstring(archive.read(f"xl/worksheets/sheet{index}.xml"))
+                pane = xml.find(".//{*}pane")
+                if pane is None:
+                    continue
+                expected = (["topRight", "bottomLeft", "bottomRight"]
+                            if pane.get("xSplit") else ["bottomLeft"])
+                selections = [node.get("pane") for node in xml.findall(".//{*}selection")]
+                self.assertCountEqual(selections, expected, ws.title)
         guide = book.active
         self.assertEqual(book.sheetnames[0], "지표 설명")
         self.assertEqual(guide.title, "지표 설명")
@@ -75,6 +87,17 @@ class ExcelGuideTests(TestCase):
                 fields = self.read(data, tabs)
                 self.assertIn("실행 ID", fields["구조 검토", "화합물 ID"][0])
                 self.assertEqual(("후보별 결과", "구분") in fields, bool(candidates))
+
+    def test_refresh_only_workbench_zips_with_conflicting_views(self):
+        job = "c" * 32
+        with TemporaryDirectory() as tmp, patch.object(reports, "REPORTS", Path(tmp)):
+            for kind in ("library", "workbench"):
+                old = Path(tmp) / f"PocketDock-{kind}-review3-{job}.zip"
+                old.write_bytes(b"saved")
+            self.assertEqual(reports.status("library", job), "ready")
+            self.assertEqual(reports.status("workbench", job), "absent")
+            reports.destination("workbench", job).write_bytes(b"new")
+            self.assertEqual(reports.destination("workbench", job, original=True).read_bytes(), b"saved")
 
     def test_previous_zip_stays_available_without_hiding_new_guide(self):
         job = "b" * 32
