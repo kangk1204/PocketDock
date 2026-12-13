@@ -36,8 +36,17 @@ function selectManual(row) {
 function automatic() {
   return $("runMode").value !== "manual";
 }
+function policy() {
+  return $("policyChoice").hidden ? "standard" : $("qualityPolicy").value;
+}
+function eligibleScope() {
+  return policy() === "standard" ? scope?.passed :
+    scope?.exploratory?.find(item => item.id === policy())?.passed;
+}
+$("qualityPolicy").onchange = () => { resetResults(); modeInfo(); updateLaunch(); };
 function modeInfo() {
   const value = $("runMode").value;
+  $("policyChoice").hidden = !(value === "auto" && scope?.passed === 0 && scope.exploratory?.length);
   $("manualFields").hidden = automatic();
   $("manualView").hidden = automatic();
   $("autoPanel").hidden = !automatic();
@@ -52,7 +61,8 @@ function modeInfo() {
   if (automatic() || !geo) $("launchNote").hidden = true;
   if (target && automatic() && scope?.passed === 0) {
     $("launchNote").hidden = false;
-    $("launchNote").textContent = scope.pockets
+    $("launchNote").textContent = policy() !== "standard"
+      ? "탐색용 사전 통과 " + eligibleScope() + "개 · 자동 비교를 실행할 수 있습니다." : scope.pockets
       ? "사전 통과 0개 · 포켓 목록에서 직접 선택하거나 표적을 변경하세요."
       : "등록된 포켓이 없습니다.";
   }
@@ -64,7 +74,7 @@ function modeInfo() {
     return;
   $("launch").textContent =
     value === "auto"
-      ? "▷  자동 비교 실행"
+      ? (policy() === "standard" ? "▷  자동 비교 실행" : "▷  탐색용 자동 비교 실행")
       : value === "all"
         ? "▷  전체 비교 실행"
         : "▷  선택한 포켓 도킹";
@@ -291,7 +301,7 @@ $("confirmStop").onclick = async () => {
   }
 };
 function runLabel(r) {
-  return [r.name, r.acc !== r.name && r.acc, r.ligand_label || "리간드 확인 중"].filter(Boolean).join(" · ");
+  return [r.name, r.acc !== r.name && r.acc, r.ligand_label || "리간드 확인 중",r.quality_caption].filter(Boolean).join(" · ");
 }
 let records;
 function validRecord(r) {
@@ -377,7 +387,7 @@ function updateLaunch() {
   $("launch").disabled =
     busy ||
     submitting ||
-    (automatic() ? !target || !scope?.passed : !geo) ||
+    (automatic() ? !target || !eligibleScope() : !geo) ||
     !ligand || checkedLigand !== ligand ||
     !$("exhaust").checkValidity() ||
     !$("padding").checkValidity();
@@ -584,6 +594,8 @@ async function chooseTarget(row, preferred, restoring = false) {
     if (stamp !== generation) return;
     if (!Preflight.valid(counts, row.acc)) throw Error("표적의 사전 검사 정보를 확인할 수 없습니다. 다시 선택하세요.");
     scope = counts;
+    $("qualityPolicy").replaceChildren(new Option("표준","standard"),
+      ...(scope.exploratory || []).map(arm => new Option(arm.label,arm.id)));
     Preflight.render(scope, selectManual);
     modeInfo();
     updateLaunch();
@@ -1105,6 +1117,7 @@ async function observe(id) {
       throw Error("실행 기록과 결과의 UniProt ID가 다릅니다. 연구노트에서 다시 확인하세요.");
     if (job.accession) record.acc = job.accession;
     record.ligand_label = job.ligand_label;
+    record.quality_caption = job.quality_caption;
     showProgress(job, record);
     if (record.status !== job.status) {
       record.status = job.status;
@@ -1350,6 +1363,8 @@ $("launch").onclick = async () => {
     const data = {
       accession: acc,
       mode: runMode,
+      quality_policy: policy(),
+      quality_version: scope.quality_version,
       pocket: runMode === "manual" ? row.id : null,
       format: ligandMode,
       ligand:

@@ -1,6 +1,7 @@
 """Excel export of the saved results for one library screening run."""
 
 import json
+import pocket_policy
 from collections import Counter
 from datetime import date
 from io import BytesIO
@@ -347,6 +348,9 @@ def result_workbook(run, rows):
         ("탐색 여백 (Å)", req.get("padding")),
         ("입력 조건 SHA-256", run.get("context") or "미기록"),
         ("보고서 버전", VERSION),
+        ("포켓 검사", pocket_policy.caption(req)),
+        ("검사 기준 ID", req.get("quality_policy", "미기록")),
+        ("기준 버전", req.get("quality_version", "미기록")),
         ("처리 비율", f"{(len(rows)-counts['unsearched']) / len(rows):.1%}" if rows else "—"),
         ("실행 ID", run["id"]),
         ("내보낸 시각 (UTC)", run.get("exported")),

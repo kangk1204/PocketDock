@@ -80,8 +80,8 @@ const Preflight = (() => {
     root.hidden = false;
     const ok = info.passed > 0;
     const top = make("div", "", "pf-top");
-    top.append(make("h2", "포켓 사전 검사"), make("span",
-      ok ? "✓ 후보 있음" : info.pockets ? "자동 비교 불가" : "포켓 없음", "pf-badge"));
+    top.append(make("h2", info.exploratory?.length && manual ? "표준 포켓 사전 검사" : "포켓 사전 검사"), make("span",
+      ok ? "✓ 후보 있음" : info.pockets ? "표준 통과 없음" : "포켓 없음", "pf-badge"));
     root.dataset.pass = String(ok);
     const counts = make("div", "", "pf-counts");
     for (const [name, n] of [["구조",info.structures],["포켓 후보",info.pockets],["사전 통과",info.passed]]) {
@@ -91,7 +91,7 @@ const Preflight = (() => {
     }
     root.append(top, make("p", [label(info), ...info.kinds.map(source)].join(" · "), "pf-id"), counts);
     const message = !info.pockets ? "현재 목록에 포켓이 없습니다. 다른 표적을 선택하세요." :
-      !ok ? "사전 기준을 통과한 포켓이 없어 자동 도킹을 시작하지 않습니다." :
+      !ok ? "표준 자동 비교에 사용할 수 있는 포켓이 없습니다." :
       "통과한 후보의 구조 좌표를 검사한 뒤 도킹합니다.";
     root.append(make("p", message, "pf-verdict"));
     if (!info.pockets) return;

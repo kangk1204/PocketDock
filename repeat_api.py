@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 import library_api
+import pocket_policy
 import projects
 from execution_service import read_job
 
@@ -29,6 +30,8 @@ class Repeat(Source):
 def retarget(kind, original, accession, recommend):
     req = dict(original, accession=accession)
     if original["accession"] != accession:
+        if req.get("quality_policy", "standard") != "standard":
+            raise HTTPException(422, "탐색용 비교는 새 표적의 사전 검사를 확인한 뒤 워크벤치에서 선택하세요.")
         req["pocket"] = None
         if kind == "workbench":
             if req.get("mode", "manual") == "manual":
@@ -89,6 +92,8 @@ def register(app, queue, workbench, submit, create_panel, recommend):
         return {
             "accession": req["accession"],
             "detail": detail,
+            "quality_caption": pocket_policy.caption(req),
+            **pocket_policy.fields(req),
             "pocket": req.get("pocket"),
             "exhaustiveness": req["exhaustiveness"],
             "mode": req.get("strategy") or req.get("mode", "manual"),

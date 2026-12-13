@@ -23,6 +23,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 import analysis_reports
 import library_api
 import library_runs
+import pocket_policy
 import preflight
 import projects
 import repeat_api
@@ -220,7 +221,8 @@ def evaluations():
                 items.append(dict(kind=kind, id=job, ticket=ticket, acc=acc, detail=detail,
                                   date=library_runs.timestamp(submitted) * 1000 if submitted is not None else None,
                                   mode=req.get("strategy") if kind == "library" else req.get("mode", "manual"),
-                                  pocket=req.get("pocket"),
+                                  pocket=req.get("pocket"), quality_caption=pocket_policy.caption(req),
+                                  **pocket_policy.fields(req),
                                   gene=(row[0] if row else None) or acc, cpu=cpu, running=running,
                                   seconds=seconds, stopping=stopping, **progress))
             except (OSError, KeyError, ValueError, TypeError, AttributeError, OverflowError):
@@ -381,6 +383,8 @@ class Run(BaseModel):
     request_id: uuid.UUID | None = None
     accession: str = Field(pattern=r"^[A-Z0-9]{6,10}$")
     mode: Literal["manual", "auto", "all"] = "manual"
+    quality_policy: pocket_policy.Policy = "standard"
+    quality_version: Literal[pocket_policy.VERSION] = pocket_policy.VERSION
     pocket: int | None = Field(default=None, gt=0)
     format: Literal["smiles", "sdf"]
     ligand: str = Field(min_length=1, max_length=150000)
@@ -419,6 +423,7 @@ def existing_request(folder, payload):
         return False
     previous = json.loads((folder / "request.json").read_text())
     previous.pop("cpu", None)
+    pocket_policy.normalize_previous(previous)
     if previous != payload:
         raise HTTPException(409, "같은 요청 번호로 다른 작업이 접수되었습니다.")
     return True
@@ -450,6 +455,7 @@ def submit(req: Run):
     with jobs_lock:
         if existing_request(folder, payload):
             return {"id": folder.name}
+    policy = pocket_policy.check(payload)
     smiles_preview(Preview(ligand=req.ligand, format=req.format))
     if req.mode == "manual":
         if req.pocket is None:
@@ -458,7 +464,11 @@ def submit(req: Run):
     elif req.pocket is not None:
         raise HTTPException(422, "자동 도킹에서는 포켓을 시스템이 선택합니다.")
     else:
-        preflight.require_pass(coverage(req.accession))
+        info = coverage(req.accession)
+        if policy == "standard":
+            preflight.require_pass(info)
+        elif info["passed"] or not any(arm["id"] == policy for arm in info["exploratory"]):
+            raise HTTPException(422, "표준 사전 통과가 0개이고 탐색용 후보가 있는 표적을 선택하세요.")
     with jobs_lock:
         if existing_request(folder, payload):
             return {"id": folder.name}
@@ -520,6 +530,7 @@ def status(job: uuid.UUID):
     data["ligand_label"] = projects.ligand_label(request_data if isinstance(request_data, dict) else {})
     if isinstance(request_data, dict):
         data["accession"] = request_data.get("accession")
+        data.update(pocket_policy.fields(request_data), quality_caption=pocket_policy.caption(request_data))
     if data["status"] in ("running", "queued"):
         data["cancel_requested"] = (JOBS / job.hex / "cancel").exists()
     queue.describe_dispatch("workbench", job.hex, data)

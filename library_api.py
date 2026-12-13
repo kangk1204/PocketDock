@@ -20,6 +20,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
 import library_runs as runs
+import pocket_policy
 import preflight
 from library_catalog import (
     CATEGORIES,
@@ -44,6 +45,8 @@ from screening import QUALITY_BATCH, QUICK_TRIES, candidates, quality_order, qui
 
 class Batch(BaseModel):
     request_id: uuid.UUID
+    quality_policy: Literal["standard"] = "standard"
+    quality_version: Literal[pocket_policy.VERSION] = pocket_policy.VERSION
     version: str = Field(pattern=r"^[a-f0-9]{16}$")
     category: Literal["drug", "natural", "skin", "chembl", "cosmetic", "dermal"]
     profile: Literal["loose", "standard", "strict"]
@@ -499,6 +502,7 @@ def register(app, queue, slots, worker=runs.run):
                 previous.pop("recommendation", None)
                 previous.pop("engine", None)
                 previous.pop("cpu", None)
+                pocket_policy.normalize_previous(previous)
                 if previous != p:
                     raise HTTPException(409, "요청 번호가 다른 작업에 사용되었습니다.")
                 return {"id": job}

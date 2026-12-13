@@ -12,7 +12,7 @@ let rows = [], matches = [], live, reportTimer, recordsRevision = 0;
 const statusOf = r => live?.get(keyOf(r)) || r.status;
 const title = r => [project(r), target(r), inputLabel(r), typeName(r), states[statusOf(r)] || r.status].filter(Boolean).join(" · ");
 const info = r => [
-  new Date(r.date).toLocaleString("ko-KR"), modes[r.mode] || r.mode,
+  new Date(r.date).toLocaleString("ko-KR"), modes[r.mode] || r.mode, r.quality_caption && "포켓 검사 " + r.quality_caption,
   r.sid && r.sid !== "—" && r.sid.toUpperCase(), r.pocket && "포켓 " + r.pocket,
   Number.isInteger(r.processed) && !live?.has(keyOf(r)) && r.processed.toLocaleString() + "종 처리",
   "작업 #" + r.id.slice(0,6),
@@ -298,7 +298,7 @@ function addActions(container, record) {
 async function loadTemplates(current) {
   const list = await request("templates");
   $("templates").hidden = !list.length;
-  $("templateList").replaceChildren(...list.map(x=>new Option(x.name + " · " + x.accession,x.id)));
+  $("templateList").replaceChildren(...list.map(x=>new Option([x.name,x.accession,x.quality_caption].filter(Boolean).join(" · "),x.id)));
   if (current) $("templateList").value = current;
 }
 $("useTemplate").onclick = () => repeat({kind:"template",id:$("templateList").value},true).catch(e=>alert(e.message));
@@ -378,11 +378,13 @@ async function repeat(source, change) {
   const area = $("targetList"), start = $("repeatSubmit"), message = $("repeatStatus");
   const list = $("resolved"), token = crypto.randomUUID();
   const pending = new Map(), submitted = new Set();
+  if (info.quality_policy && info.quality_policy !== "standard") change = false;
   $("repeatHeading").textContent = change ? "표적 선택" : "같은 조건으로 실행";
-  $("repeatHint").textContent = [info.accession,info.detail,modes[info.mode],
+  $("repeatHint").textContent = [info.accession,info.detail,modes[info.mode],info.quality_caption,
     info.pocket && "포켓 #" + info.pocket,"탐색 강도 " + info.exhaustiveness].filter(Boolean).join(" · ");
   $("changeTarget").hidden = !change;
-  $("sitePolicy").textContent = info.pocket ?
+  $("sitePolicy").textContent = info.quality_policy && info.quality_policy !== "standard"
+    ? "탐색용 조건은 같은 표적에서만 다시 실행할 수 있습니다." : info.pocket ?
     (info.kind === "library" ? "다른 표적은 공통 포켓을 새로 선정합니다." : "다른 표적은 자동 비교로 포켓을 선택합니다.") :
     "표적별로 해당 단백질의 구조와 포켓을 비교합니다.";
   area.value = info.accession;

@@ -12,7 +12,9 @@
   get("settings").textContent = [data.category, data.profile, site, strategy[request.strategy],
     request.strategy === "full" ? "전체" : "최대 " + request.budget + "종",
     "구조 군집 " + (request.group ?? "전체"), "여백 " + (request.padding ?? "미기록") + " Å",
-    "탐색 강도 " + request.exhaustiveness].join(" · ");
+    "탐색 강도 " + request.exhaustiveness,
+    "포켓 검사 " + (request.quality_policy === "standard" && request.quality_version
+      ? "표준 · " + request.quality_version : "미기록")].join(" · ");
   if (request.recommendation) {
     const evidence = document.createElement("p");
     evidence.textContent = smartEvidence(request.recommendation);

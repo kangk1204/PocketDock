@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 import gemmi
 import requests
 
+import pocket_policy
 from catalog import connect
 from docking import dock_site, finish, prepare_receptor, state
 from pose_rmsd import pose_dispersion
@@ -38,7 +39,7 @@ COLUMNS = [
     "label",
     "score",
     "status",
-    "stage",
+    "stage", "quality_policy", "quality_version",
     "experimental_method",
     "resolution",
     "rfree",
@@ -191,9 +192,18 @@ def screen(folder, req, diameter, *, candidate_rows=None, batch_progress=None):
     notify("표적 구조와 포켓 목록 조회", phase="prepare")
     rows = candidates(req["accession"]) if candidate_rows is None else candidate_rows
     quick = req["mode"] == "auto"
+    policy = pocket_policy.check(req, panel=batch_progress is not None or candidate_rows is not None)
+    if policy != "standard":
+        # Recheck saved/queued runs against the current catalog before lowering a limit.
+        for row in rows:
+            try:
+                catalog_check(row)
+            except Excluded:
+                continue
+            raise ValueError("표준 사전 통과 후보가 있어 탐색용 비교를 중단했습니다.")
 
     summary = dict(
-        mode=req["mode"],
+        mode=req["mode"], **pocket_policy.fields(req),
         total=len(rows),
         structures=len({(r["kind"], r["sid"]) for r in rows}),
         attempted=0,
@@ -223,6 +233,7 @@ def screen(folder, req, diameter, *, candidate_rows=None, batch_progress=None):
         writer.writeheader()
 
         def write_record(record):
+            record.update(pocket_policy.fields(req))
             writer.writerow({key: csv_cell(value) for key, value in record.items()})
 
         previous = None
@@ -254,7 +265,7 @@ def screen(folder, req, diameter, *, candidate_rows=None, batch_progress=None):
         )
         for row in rows:
             try:
-                catalog_check(row)
+                catalog_check(row, policy)
                 eligible.append(row)
             except Excluded as exc:
                 summary["attempted"] += 1
@@ -278,7 +289,7 @@ def screen(folder, req, diameter, *, candidate_rows=None, batch_progress=None):
                     phase="compute",
                 )
                 try:
-                    site = inspect_site(row, req["accession"])
+                    site = inspect_site(row, req["accession"], policy)
                 except (ValueError, RuntimeError, OSError, requests.RequestException) as exc:
                     reject(row, exc, "structure")
                     continue

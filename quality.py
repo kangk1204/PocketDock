@@ -8,14 +8,14 @@ import gemmi
 import numpy as np
 from scipy.spatial import cKDTree
 
+from pocket_policy import LIMITS
 from structures import TOKEN, coordinates, model
 
 # Intended operating limits, not universal definitions of a valid structure.
 MAX_RESOLUTION = 3.2
 MAX_RFREE = 0.32
-MIN_MEAN_PLDDT = 80
+MIN_PREDICTION, MIN_MEAN_PLDDT = LIMITS["standard"]
 MIN_RESIDUE_PLDDT = 60
-MIN_PREDICTION = 0.5
 MIN_RESIDUES = 5
 MIN_OCCUPANCY = 0.5
 COFACTORS = {"HEM", "HEC", "FAD", "FMN", "PLP", "SF4", "FES"}
@@ -72,18 +72,25 @@ def metadata(kind, sid):
     }, changes
 
 
-def catalog_check(row):
+def catalog_check(row, policy="standard"):
+    if policy != "standard" and row["kind"] != "AF2":
+        raise Excluded("탐색용 비교는 AlphaFold 포켓만 사용")
+    score, confidence = LIMITS[policy]
     residues = set(row["residues"].split())
     if len(residues) < MIN_RESIDUES:
         raise Excluded("포켓 잔기 5개 미만")
     if row["method"] == "BioLiP2" and row["label"] in ADDITIVES:
         raise Excluded("결정화 첨가제 접촉 부위")
     if row["method"] != "BioLiP2" and not (
-        row["score"] is not None and row["score"] >= MIN_PREDICTION
+        row["score"] is not None and math.isfinite(row["score"]) and row["score"] >= score
     ):
-        raise Excluded("HOTPocket 점수 0.50 미만 또는 누락")
-    if row["kind"] == "AF2" and (row["confidence"] or 0) < MIN_MEAN_PLDDT:
-        raise Excluded("포켓 평균 pLDDT 80 미만")
+        raise Excluded(f"HOTPocket 점수 {score:.2f} 미만 또는 누락")
+    if row["kind"] == "AF2":
+        value = row["confidence"]
+        if value is None or not math.isfinite(value):
+            raise Excluded("포켓 평균 pLDDT 누락")
+        if value < confidence:
+            raise Excluded(f"포켓 평균 pLDDT {confidence} 미만")
 
 
 def xyz(atom):
@@ -148,8 +155,8 @@ def overlap_names(index, atoms):
                              for i in hits}))
 
 
-def inspect_site(row, accession):
-    catalog_check(row)
+def inspect_site(row, accession, policy="standard"):
+    catalog_check(row, policy)
     kind, sid = row["kind"], row["sid"]
     stats, changes = metadata(kind, sid)
     metrics = dict(stats)
@@ -214,7 +221,7 @@ def inspect_site(row, accession):
         )
         if (
             not all(math.isfinite(v) for v in confidence)
-            or np.mean(confidence) < MIN_MEAN_PLDDT
+            or np.mean(confidence) < LIMITS[policy][1]
             or min(confidence) < MIN_RESIDUE_PLDDT
         ):
             raise Excluded("실제 포켓 잔기의 pLDDT가 기준 미달")

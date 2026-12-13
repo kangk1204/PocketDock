@@ -17,6 +17,7 @@ from rdkit import Chem
 from rdkit.Chem import AllChem
 
 from catalog import DATA, connect
+import pocket_policy
 from interactions import contact_report
 from pose_rmsd import pose_dispersion
 from runtime_paths import VINA
@@ -66,6 +67,8 @@ def read_input(folder, result=None):
     if result is not None:
         if not isinstance(result, dict) or result.get("job", folder.name) != folder.name:
             raise ValueError("다른 실행의 결과입니다.")
+        if pocket_policy.fields(result) != pocket_policy.fields(req):
+            raise ValueError("저장된 포켓 기준과 입력이 일치하지 않습니다.")
         if result.get("accession") != req["accession"]:
             raise ValueError("저장된 표적과 실행 입력이 일치하지 않습니다.")
         if "input_sha256" in result and result["input_sha256"] != hashlib.sha256(raw).hexdigest():
@@ -326,6 +329,7 @@ def finish(folder, manifest, **summary):
     except (OSError, ValueError) as exc:
         manifest["interaction_error"] = str(exc)
     if (folder / "request.json").is_file():
+        manifest.update(pocket_policy.fields(json.loads((folder / "request.json").read_text())))
         manifest["job"] = folder.name
         manifest["input_sha256"] = hashlib.sha256((folder / "request.json").read_bytes()).hexdigest()
     manifest["pose_sha256"] = hashlib.sha256((folder / "poses.pdbqt").read_bytes()).hexdigest()
@@ -358,6 +362,7 @@ def finish(folder, manifest, **summary):
 
 def run(folder):
     req = json.loads((folder / "request.json").read_text())
+    pocket_policy.check(req)
     state(folder, "running", "리간드 3D 구조 준비", phase="prepare")
     diameter = prepare_ligand(req, folder)
     if req.get("mode", "manual") != "manual":

@@ -10,6 +10,7 @@ from typing import Literal
 from fastapi import HTTPException, Query
 from fastapi.responses import StreamingResponse
 
+import pocket_policy
 from catalog import DB, connect
 from quality import Excluded, catalog_check
 from screening import csv_cell
@@ -21,9 +22,9 @@ FIELDS = ("accession", "kind", "sid", "id", "method", "label", "score", "confide
           "residue_count", "status", "reason", "residues")
 
 
-def reason(row):
+def reason(row, policy="standard"):
     try:
-        catalog_check(row)
+        catalog_check(row, policy)
     except Excluded as exc:
         return str(exc)
     return ""
@@ -31,25 +32,35 @@ def reason(row):
 
 def coverage(accession):
     info = DB.stat()
-    return _summary(accession, (DB, info.st_ino, info.st_size, info.st_mtime_ns))
+    return _summary(accession, (DB, info.st_ino, info.st_size, info.st_mtime_ns), pocket_policy.RELEASED)
 
 
 @lru_cache(maxsize=256)
-def _summary(accession, revision):
+def _summary(accession, revision, released):
     # Only keep the small aggregate. Large targets have tens of thousands of sites.
     with closing(connect()) as db:
         hit = db.execute("SELECT genes,name FROM proteins WHERE acc=?", (accession,)).fetchone()
         structures = set()
         counts = Counter()
+        arms = Counter()
         for row in db.execute("SELECT p.*" + SOURCE, (accession,)):
             structures.add((row["kind"], row["sid"]))
             counts[reason(row)] += 1
+            if row["kind"] == "AF2":
+                for arm in released:
+                    if not reason(row, arm):
+                        arms[arm] += 1
     total = sum(counts.values())
     passed = counts.pop("", 0)
     return dict(accession=accession, symbol=(hit[0] or "").partition(" ")[0] if hit else "",
                 protein=(hit[1] or "").partition(" (")[0] if hit else "",
                 structures=len(structures), kinds=sorted({k for k, _ in structures}),
                 pockets=total, passed=passed, excluded=total-passed,
+                quality_version=pocket_policy.VERSION,
+                exploratory=[] if passed else [
+                    dict(id=arm, label=pocket_policy.NAMES[arm], passed=arms[arm])
+                    for arm in sorted(arms)
+                ],
                 reasons=[dict(reason=k, count=n) for k, n in counts.most_common()])
 
 

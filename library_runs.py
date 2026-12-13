@@ -35,6 +35,7 @@ from library_search import POLICY, hierarchy_plan, replay, reportable_replay
 from library_stereo import annotation
 from pose_rmsd import first_pose_sdf, pose_dispersion
 from quality import Excluded, inspect_site, overlap_names, pdbqt_xyz, prepared_environment, select_poses
+import pocket_policy
 from runtime_paths import VINA, acquire
 from screening import candidates, csv_cell, read_candidate, screen
 from structures import site_geometry
@@ -372,6 +373,7 @@ def _run(job):
             ).rowcount:
                 return
         req = json.loads(getjob(job)["request"])
+        pocket_policy.check(req, panel=True)
         if req.get("engine") and req["engine"] != engine_signature(req.get("cpu")):
             raise ValueError("접수 시점과 계산 환경이 달라졌습니다. 새 실행을 시작하세요.")
         items = members(req)
@@ -967,6 +969,7 @@ def result_rows(job, *, annotate=False):
             input_smiles=r["smiles"], pose_key=key, pose_smiles=smiles,
             interference=r.get("interference"), fixed=fixed,
             name=r["name"],
+            **pocket_policy.fields(req),
             group=r["group"],
             scaffold=r["scaffold"],
             offer=offer, water_version=water_version,
@@ -1026,7 +1029,7 @@ def csv_result(job):
             "tier_rank", "warnings", "PAINS", "water_observations", "water_release", "pocket_rank", "product_review", "view_note",
             "heavy_atoms", "vina_le", "site_n", "site_mean", "site_sd", "site_z", "standard_exclusions",
             "configured_structure", "configured_pocket_id", "configured_method", "configured_label",
-            "context_summary", "reference_ligand", "overlap_components",
+            "context_summary", "reference_ligand", "overlap_components", "quality_policy", "quality_version",
         ]
     )
     for r in result_rows(job, annotate=True):
@@ -1077,7 +1080,7 @@ def csv_result(job):
                 r["heavy_atoms"], r["vina_le"], r["site_n"], r["site_mean"], r["site_sd"], r["site_z"],
                 " / ".join(r["standard_exclusions"]),
                 r["fixed"].get("sid"), r["fixed"].get("id"), r["fixed"].get("method"), r["fixed"].get("label"),
-                *context_columns(r.get("receptor_context")),
+                *context_columns(r.get("receptor_context")), r.get("quality_policy"), r.get("quality_version"),
             ]
         ))
     return "\ufeff" + out.getvalue()

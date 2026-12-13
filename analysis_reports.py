@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import pocket_policy
 import logging
 import threading
 from io import BytesIO
@@ -67,6 +68,10 @@ def workbench_bundle(job, view):
     values = [
         ("표적 단백질", req["accession"]),
         ("화합물", projects.ligand_label(req)),
+        ("포켓 검사", pocket_policy.caption(req)),
+        ("검사 기준 ID", req.get("quality_policy", "미기록")),
+        ("기준 버전", req.get("quality_version", "미기록")),
+        ("사전 통과", (info.get("comparison") or {}).get("catalog_passed", "미기록")),
         ("탐색 방식", {"manual": "포켓 지정", "auto": "자동 비교", "all": "전체 비교"}.get(mode, "미기록")),
         ("대표 포즈 선정", "지정한 포켓의 첫 포즈입니다. 자동 비교의 접촉·충돌 기준은 적용하지 않았습니다."
          if mode == "manual" else "계산한 후보 중 품질 기준을 통과한 포즈에서 Vina 점수가 가장 낮은 포즈입니다."),
