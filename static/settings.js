@@ -36,6 +36,12 @@
           <button type="button" data-cpu="100">고성능 · 100%</button>
         </div>
         <p class="cpu-count"></p>
+        <label for="panelMode">라이브러리 도킹 방식</label>
+        <select id="panelMode" name="panel_mode">
+          <option value="auto">자동 병렬 실행</option>
+          <option value="serial">순차 실행</option>
+        </select>
+        <p>공통 또는 고정 포켓에서 전수 도킹과 다양성 표본을 실행하면 CPU와 여유 메모리에 맞춰 최대 4종을 함께 계산합니다.</p>
         <p>다음 계산부터 적용합니다. 진행 중이거나 중단했던 패널은 기존 설정을 유지합니다. 실제 CPU 사용률은 달라질 수 있습니다.</p>
       </fieldset>
       <fieldset>
@@ -70,9 +76,9 @@
   function mode() {
     form.querySelector(".night-range").hidden = fields.mode.value !== "night";
     form.querySelector(".pref-mode").textContent = {
-      normal:"마지막 탭을 닫고 30초가 지나면 현재 화합물 또는 워크벤치 작업을 마친 뒤 멈춥니다.",
+      normal:"마지막 탭을 닫고 30초가 지나면 이미 시작한 화합물의 계산을 마친 뒤 멈춥니다.",
       continuous:"브라우저를 닫아도 계산합니다. 검은 서버 창을 열어 두고 PC가 절전 모드로 들어가지 않게 해 주세요.",
-      night:"탭을 닫아도 지정한 시간대에 계산합니다. PC와 서버를 켜 두세요. 종료 시각에는 현재 화합물 또는 워크벤치 작업을 마친 뒤 멈춥니다."
+      night:"탭을 닫아도 지정한 시간대에 계산합니다. PC와 서버를 켜 두세요. 종료 시각에는 이미 시작한 화합물의 계산을 마친 뒤 멈춥니다."
     }[fields.mode.value];
   }
   fields.mode.onchange = mode;
@@ -89,6 +95,7 @@
       if (!res.ok) throw Error();
       ({preferences:prefs, available} = await res.json());
       fields.cpu_percent.value = prefs.cpu_percent;
+      fields.panel_mode.value = prefs.panel_mode || "auto";
       for (const key of ["mode","start","end"]) fields[key].value = prefs[key];
       fields.auto_exit.checked = prefs.auto_exit;
       fields.auto_report.checked = prefs.auto_report;
@@ -109,7 +116,7 @@
         return;
       }
       const body = {...prefs, cpu_percent:Number(fields.cpu_percent.value),
-        mode:fields.mode.value, start:fields.start.value, end:fields.end.value, auto_exit:fields.auto_exit.checked, auto_report:fields.auto_report.checked};
+        panel_mode:fields.panel_mode.value, mode:fields.mode.value, start:fields.start.value, end:fields.end.value, auto_exit:fields.auto_exit.checked, auto_report:fields.auto_report.checked};
       const res = await fetch("/api/settings", {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
       if (!res.ok) {
         const err = await res.json();

@@ -930,3 +930,23 @@ body:has(#batchDialog[open]) #batchNotice { display: none; }
 @media (min-width: 821px) {
   .member-filters:has(#toxFilter:not([hidden])) { grid-template-columns: auto auto minmax(0, 1fr) auto; }
 }
+
+#parallelDetails {
+  padding: 14px 16px;
+  background: #f1f7f5;
+  border-radius: 12px;
+  margin: 12px 0;
+}
+#parallelPlan { margin: 0; color: #23514a; font-size: 14px; font-weight: 650; }
+#activeCompounds { list-style: none; margin: 0; padding: 0; }
+#activeCompounds li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 14px;
+  margin-top: 12px;
+  font-size: 14px;
+}
+#activeCompounds li span:first-child { overflow-wrap: anywhere; font-weight: 600; }
+#activeCompounds li span + span { color: #07685c; font-variant-numeric: tabular-nums; }
+#activeCompounds progress { grid-column: 1/-1; width: 100%; height: 6px; margin: 0; }

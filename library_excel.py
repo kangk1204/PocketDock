@@ -201,6 +201,11 @@ def review_rows(sheet, name, cid, sid, pocket, ctx):
                            c["pocket_A"], c["distance_A"], "예" if c["overlap"] else "아니요"])
 
 
+def compound_seconds(rows):
+    values = [r.get("seconds") for r in rows if r["status"] != "unsearched"]
+    return sum(values) if values and None not in values else None
+
+
 def result_workbook(run, rows):
     req = json.loads(run["request"])
     book = Workbook()
@@ -428,6 +433,10 @@ def result_workbook(run, rows):
         ("탐색 방식", req["strategy"]),
         ("Vina 탐색 강도", req["exhaustiveness"]),
         ("Vina CPU 수", req.get("cpu", 2)),
+        ("최대 동시 화합물 수", req.get("execution", {}).get("workers", 1)),
+        ("CPU 설정 한도", req.get("execution", {}).get("budget")),
+        ("패널 처리 경과 시간(초)", run.get("elapsed_seconds")),
+        ("화합물별 처리 시간 합계(초)", compound_seconds(rows)),
         ("패널 화합물 수", len(rows)),
         ("구조 검토 등급", "입력과 대표 포즈의 구조 식별자를 대조합니다. 실제 제품의 입체구조를 보증하지 않습니다."),
         ("동일 포켓·등급 내 순위", "같은 구조와 포켓에서 품질을 통과한 결과를 검토 등급별로 나눕니다. 격리 제품은 제외합니다. Vina 점수 오름차순, 동점은 화합물 ID 순입니다."),

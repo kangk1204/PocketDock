@@ -112,6 +112,7 @@ def main():
     check("library_v4", library)
     check("projects", lambda: isinstance(read_api("projects")["items"], list))
     check("queue", lambda: isinstance(read_api("queue")["items"], list))
+    check("panel_mode", lambda: read_api("settings")["preferences"]["panel_mode"] in ("auto", "serial"))
     print(
         "직접 확인한 항목만 Y를 누르세요. 실패는 N, 아직 확인하지 않았다면 Enter를 누르세요."
     )
@@ -124,6 +125,9 @@ def main():
         ("shortcut", "재부팅 후 바탕화면 바로가기로 다시 열었나요?"),
         ("import", "새 설치에서 공급사 접속 없이 연구팀 ZIP으로 목록을 불러왔나요?"),
         ("runs", "워크벤치와 작은 패널이 순서대로 완료됐나요?"),
+        ("parallel", "자동 모드로 공통 포켓 50종을 실행해 대기열에서 여러 화합물의 진행률을 확인했나요?"),
+        ("pause", "병렬 계산을 중단하고 재개한 뒤 누락이나 중복 없이 끝났나요?"),
+        ("serial", "순차 모드에서 한 번에 한 화합물씩 계산하고 같은 점수와 포즈를 확인했나요?"),
         (
             "reports",
             "Excel과 오프라인 HTML의 구조 검토 정보가 같고 원본 성분을 켜고 끌 수 있나요?",

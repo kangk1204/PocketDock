@@ -10,7 +10,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 import library_runs as runs
 from catalog import ROOT
 from library_catalog import CATEGORIES, PROFILES, structure_svg
-from library_excel import STATES, result_workbook, replay_summary
+from library_excel import STATES, compound_seconds, result_workbook, replay_summary
 from runtime_paths import VERSION
 
 STATIC = ROOT / "static"
@@ -100,6 +100,8 @@ def report_data(run, rows):
         "sites": sites,
         "states": STATES,
         "report_version": VERSION,
+        "elapsed_seconds": run.get("elapsed_seconds"),
+        "compound_seconds": compound_seconds(rows),
         "replay": replay_summary(run),
         "job": run["id"],
         "context": run.get("context"),
@@ -152,6 +154,9 @@ def standalone(filename, payload, sources):
 def export_results(run, extension):
     run = dict(run, exported=datetime.now(UTC).isoformat(timespec="seconds"))
     request = json.loads(run["request"])
+    if request.get("execution"):
+        with runs.database() as db:
+            run["elapsed_seconds"], _ = runs.parallel.stats(db, run["id"], run["status"] == "running")
     if request.get("pocket") and not request.get("engine"):
         try:
             metadata = json.loads((runs.RUNS / run["id"] / "site.json").read_text())

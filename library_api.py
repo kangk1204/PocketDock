@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 import library_curation as curation
 import library_sources
 import library_runs as runs
+import panel_parallel as parallel
 import pocket_policy
 import preflight
 from library_catalog import (
@@ -502,18 +503,19 @@ def register(app, queue, slots, worker=runs.run):
     @router.post("/estimate")
     def estimate(req: Batch):
         p = req.model_dump(exclude={"request_id"})
-        p["cpu"] = queue.preferences.threads()
         rs = new_members(p)
         if p["pocket"] is None:
             preflight.require_pass(preflight.coverage(p["accession"]))
         else:
             catalog_check(runs.site_row(p["accession"], p["pocket"]))
         n = len(rs) if p["strategy"] == "full" else min(len(rs), p["budget"])
+        parallel.assign(p, queue.preferences, n)
         with runs.database() as db:
             samples = sorted(runs.comparable_times(db, p))
         return {
             "total": len(rs),
             "attempts": n,
+            "execution": p["execution"],
             "range_minutes": [
                 round(n * samples[len(samples) // 4] / 60, 1),
                 round(n * samples[3 * len(samples) // 4] / 60, 1),
@@ -543,12 +545,14 @@ def register(app, queue, slots, worker=runs.run):
                 previous.pop("recommendation", None)
                 previous.pop("engine", None)
                 previous.pop("cpu", None)
+                previous.pop("execution", None)
                 pocket_policy.normalize_previous(previous)
                 if previous != p:
                     raise HTTPException(409, "요청 번호가 다른 작업에 사용되었습니다.")
                 return {"id": job}
-        p["cpu"] = queue.preferences.threads()
         eligible = new_members(p)
+        count = len(eligible) if p["strategy"] == "full" else min(len(eligible), p["budget"])
+        parallel.assign(p, queue.preferences, count)
         if not eligible:
             raise HTTPException(422, "필터를 통과한 구매 가능 화합물이 없습니다.")
         if (
@@ -702,7 +706,7 @@ def register(app, queue, slots, worker=runs.run):
             if queue.ticket("library", job.hex):
                 raise HTTPException(409, "직전 실행을 정리하고 있습니다. 잠시 후 다시 시도하세요.")
             req = json.loads(prev["request"])
-            if req.get("cpu", 2) > queue.preferences.threads() and runs.cpu_frozen(prev, req):
+            if parallel.needed(req) > queue.preferences.threads() and runs.cpu_frozen(prev, req):
                 raise HTTPException(409, "기존 계산의 CPU 수가 설정 한도보다 큽니다. 한도를 높이거나 새로 실행하세요.")
             with runs.database() as db:
                 db.execute(

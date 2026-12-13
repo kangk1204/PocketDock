@@ -793,3 +793,49 @@ test("v4 route and held-grade browsing preserve the selected panel", async t => 
   assert.equal(query.get("size"), "6814");
   assert.deepEqual(errors, []);
 });
+
+test("Parallel panel shows individual progress only inside the expanded queue", async t => {
+  const {page,active,dialog,toggle,details,errors} = await panelProgress(t);
+  Object.assign(active,{step:"화합물 2종 동시 처리 중",elapsed_seconds:130,execution:{workers:2,budget:5,threads:2},
+    active_compounds:[{name:"A <test>",cid:"a",phase:"Vina 도킹 중",vina_percent:42},
+                      {name:"B",cid:"b",phase:"구조 준비",vina_percent:null}]});
+  await page.evaluate(async()=>{await poll(); await evaluationQueue.refresh();});
+  assert.equal(await dialog.locator("#parallelDetails").isVisible(),false);
+  await toggle.click();
+  assert.match(await details.locator("#elapsed").innerText(),/2분/);
+  const list = details.locator("#activeCompounds");
+  assert.equal(await list.locator("li").count(),2);
+  assert.match(await list.innerText(),/A <test>/);
+  assert.match(await list.innerText(),/Vina 42%/);
+  assert.equal(await list.locator("progress:not([value])").count(),1);
+  await dialog.locator("#pauseBatch").click();
+  assert.match(await dialog.locator("#pauseExplanation").innerText(),/2종/);
+  await dialog.locator("#keepDocking").click();
+  active.active_compounds = [];
+  await page.evaluate(()=>poll());
+  assert.equal(await list.locator("li").count(),0);
+  assert.deepEqual(errors,[]);
+});
+
+test("Preferences default to auto for existing users and persist serial mode", async t => {
+  const {page,responses,errors} = await fixture(t);
+  let preferences = {cpu_percent:50,mode:"normal",start:"22:00",end:"07:00",auto_exit:false,auto_report:true};
+  responses.set("/api/settings",route=>{
+    if (route.request().method()==="PUT") preferences = route.request().postDataJSON();
+    return route.fulfill({json:{available:10,preferences}});
+  });
+  await page.goto(base+"/projects");
+  await page.locator(".settings-trigger").click();
+  const select = page.locator("#panelMode");
+  await select.waitFor();
+  assert.equal(await select.inputValue(),"auto");
+  await select.selectOption("serial");
+  await page.getByRole("button",{name:"설정 저장"}).click();
+  await select.waitFor({state:"hidden"});
+  assert.equal(preferences.cpu_percent,50);
+  assert.equal(preferences.panel_mode,"serial");
+  await page.locator(".settings-trigger").click();
+  await select.waitFor();
+  assert.equal(await select.inputValue(),"serial");
+  assert.deepEqual(errors,[]);
+});

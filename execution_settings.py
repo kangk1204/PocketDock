@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 class Preferences(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+    panel_mode: Literal["auto", "serial"] = "auto"
     cpu_percent: int = Field(default=50, ge=10, le=100)
     mode: Literal["normal", "continuous", "night"] = "normal"
     start: str = Field(default="22:00", pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")

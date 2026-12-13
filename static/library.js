@@ -283,6 +283,8 @@ async function estimate() {
       : optionLabel("strategy", p.strategy) + " · " + d.total.toLocaleString() +
         "종 중 " + d.attempts.toLocaleString() + "종 도킹 · " +
         (p.pocket ? "공통 포켓 1개 · " : "최대 3개 포켓 · ") +
+        (d.execution?.workers > 1 ? "최대 " + d.execution.workers + "종 동시 계산 · " :
+          d.execution ? "순차 계산 · " : "") +
         (d.range_minutes
           ? "예상 시간 약 " + d.range_minutes.join("–") + "분"
           : "계산이 시작되면 예상 시간이 표시됩니다.");
@@ -1092,9 +1094,10 @@ function renderContext(p) {
   setText("runDetails", [conditions, job && "작업 #" + job.slice(0,6)].filter(Boolean).join(" · "));
 }
 function panelFinalizing(s) {
-  return !s.starting && s.status === "running" && (s.step === "패널 결과 정리 중" || (s.target > 0 && s.processed === s.target));
+  return !s.starting && s.status === "running" && (s.step === "패널 결과 정리 중" || (s.target > 0 && s.processed === s.target && !s.active_compounds?.length && !s.failed));
 }
 function pauseStatus(s) {
+  if (s.active_compounds?.length) return "중단 요청됨 · " + s.active_compounds.length + "종 마무리 중";
   return !s.starting && s.status === "running" && s.step !== "도킹 준비" ? "중단 요청됨 · 현재 화합물 마무리 중" : "일시 중단 요청됨";
 }
 function updatePauseButton(id, stopping, sending = false) {
@@ -1130,6 +1133,30 @@ function renderRunControls() {
   }
   if (!canPause || sending || s.stop) closePausePrompt($("batchMonitor").hidden ? "foldBatch" : "progressStatus");
 }
+function showParallel(s) {
+  const plan = s.execution;
+  const active = s.active_compounds || [];
+  const visible = plan?.workers > 1 && s.status === "running" && !s.starting;
+  $("parallelDetails").hidden = !visible;
+  const list = $("activeCompounds");
+  list.replaceChildren();
+  if (!visible) return;
+  setText("parallelPlan", "최대 " + plan.workers + "종 동시 계산 · 화합물당 CPU " +
+    plan.threads + "개 · 설정 한도 " + plan.budget + "개");
+  for (const item of active) {
+    const line = node("li");
+    const name = node("span", item.name);
+    name.title = item.name + " · " + item.cid;
+    const measured = Number.isFinite(item.vina_percent);
+    const status = node("span", measured ? "Vina " + item.vina_percent + "%" : item.phase);
+    const bar = node("progress");
+    bar.setAttribute("aria-label", item.name + " " + item.phase);
+    bar.max = 100;
+    if (measured) bar.value = item.vina_percent;
+    line.append(name, status, bar);
+    list.append(line);
+  }
+}
 function renderProgress(s) {
   displayedRun = s;
   const scheduled = ["queued","running"].includes(s.status);
@@ -1150,7 +1177,12 @@ function renderProgress(s) {
   renderContext(lastRequest);
   setText("progressStatus", label);
   setText("runState", step);
-  elapsedSince = active && s.created ? s.created * 1000 : 0;
+  showParallel(s);
+  const pendingCount = s.active_compounds?.length;
+  setText("pauseExplanation", (pendingCount ? "현재 " + pendingCount + "종을 계산하고 있습니다. " : "") +
+    "이미 시작한 화합물까지 저장하고 멈춥니다. 재개하면 남은 화합물부터 계산합니다.");
+  elapsedSince = s.status === "running" && Number.isFinite(s.elapsed_seconds)
+    ? Date.now() - s.elapsed_seconds * 1000 : active && s.created ? s.created * 1000 : 0;
   updateElapsed();
   const phase = finalizing ? 3 : {
     submitting: 0, rejected: 0, queued: 0, running: s.starting || s.step === "도킹 준비" ? 1 : 2,

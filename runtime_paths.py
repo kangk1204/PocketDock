@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("POCKETDOCK_DATA", ROOT / "data")).resolve()
 VINA = ROOT / "tools" / ("vina.exe" if os.name == "nt" else "vina")
-VERSION = "0.3.0-rc.40"
+VERSION = "0.3.0-rc.41"
 
 # Only the team's frozen v3 is eligible for automatic replacement.
 V3_VERSION = "a716e4fa4a4a4913"

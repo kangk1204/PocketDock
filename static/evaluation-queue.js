@@ -417,7 +417,10 @@ const evaluationQueue = (() => {
       else parts.push(item.seconds == null ? "예상 시간 확인 중" : durationText(item.seconds) + (item.running ? " 남음" : " 소요"));
       meta.replaceChildren(element("strong","",parts.join(" · ")));
       if (!item.unavailable) {
-        if (item.running && (!panel || item.starting))
+        if (item.running && !item.starting && item.execution?.workers > 1 && item.active_compounds?.length)
+          meta.append(element("span","eval-step", (item.stopping ? "마무리 중 " : "동시 계산 ") +
+            (item.active_compounds?.length || 0) + "종 · 화합물당 CPU " + item.execution.threads + "개"));
+        else if (item.running && (!panel || item.starting))
           meta.append(element("span","eval-step",item.step + (item.starting ? "" : " · CPU " + item.cpu + "개")));
         if (inline) meta.append(element("span","eval-open"));
         else if (!isCurrent || (details && tray === overviewTray)) meta.append(element("span","eval-open","진행 상황 보기 ›"));
@@ -429,7 +432,7 @@ const evaluationQueue = (() => {
     syncButtons();
     tray.querySelector("p").textContent = mode + " · " + items.length + " / " + capacity + "건 · " +
       (items.length >= capacity ? "대기열이 가득 찼습니다. 한 건이 끝나면 추가할 수 있어요." :
-       preferences.mode === "normal" ? "마지막 탭을 닫으면 30초 후 중단을 요청합니다. 현재 화합물이나 워크벤치 작업은 마칩니다." :
+       preferences.mode === "normal" ? "마지막 탭을 닫으면 30초 후 중단을 요청합니다. 이미 시작한 화합물의 계산은 마칩니다." :
        "탭을 닫아도 계산합니다. 검은 서버 창은 열어 두세요.") +
       (preferences.auto_exit ? " 모두 마치면 앱이 종료됩니다." : "");
   }

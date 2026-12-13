@@ -457,6 +457,10 @@
             <li>접수·대기</li><li>준비</li><li>화합물 도킹</li><li>결과</li>
           </ol>
           <p id="runState" role="status"></p>
+          <div id="parallelDetails" hidden>
+            <p id="parallelPlan"></p>
+            <ul id="activeCompounds" aria-label="계산 중인 화합물"></ul>
+          </div>
           <div id="vinaMeter" hidden>
             <label for="vinaProgress">현재 포켓의 Vina 탐색 <span id="vinaValue"></span></label>
             <progress id="vinaProgress" max="100"></progress>

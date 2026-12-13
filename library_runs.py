@@ -16,7 +16,10 @@ from functools import lru_cache
 from importlib.metadata import version as package_version
 from pathlib import Path
 from statistics import fmean, pstdev
-from tempfile import NamedTemporaryFile, TemporaryDirectory
+from tempfile import NamedTemporaryFile, mkdtemp
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+
+import panel_parallel as parallel
 
 from rdkit import Chem
 
@@ -93,6 +96,8 @@ def initialize():
         CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,request TEXT NOT NULL,status TEXT,step TEXT,created REAL,updated REAL,stop INTEGER DEFAULT 0,validation TEXT,context TEXT);
         CREATE TABLE IF NOT EXISTS outcomes(job TEXT,cid TEXT,stage TEXT,status TEXT,energy REAL,detail TEXT,metrics TEXT,pose TEXT,seconds REAL,PRIMARY KEY(job,cid));
         CREATE TABLE IF NOT EXISTS cached(context TEXT,cid TEXT,status TEXT,energy REAL,detail TEXT,metrics TEXT,pose TEXT,PRIMARY KEY(context,cid));
+        CREATE TABLE IF NOT EXISTS panel_runtime(
+            job TEXT PRIMARY KEY, elapsed REAL NOT NULL, active TEXT NOT NULL, updated REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS run_timing(job TEXT PRIMARY KEY,
             checkpoint REAL NOT NULL DEFAULT ((julianday('now') - 2440587.5) * 86400.0));
         CREATE TRIGGER IF NOT EXISTS time_panel_start AFTER UPDATE OF status ON runs
@@ -226,7 +231,9 @@ def prepare_fixed_run(job, req, folder):
     ).hexdigest()
     bind_context(job, context)
     receptor = folder / "receptor.pdbqt"
-    if not (folder / "site.json").is_file() or not receptor.exists():
+    if not (folder / "site.json").is_file():
+        if done_rows(job):
+            raise ValueError("이전 결과의 포켓 정보를 찾을 수 없습니다. 새 실행을 시작하세요.")
         present = prepare_receptor(folder, pdb)
         meta = {
             "accession": req["accession"],
@@ -246,6 +253,8 @@ def prepare_fixed_run(job, req, folder):
     else:
         meta = json.loads((folder / "site.json").read_text())
         check_fixed_site(req, meta)
+        if not receptor.is_file():
+            raise ValueError("이전 수용체 파일을 찾을 수 없습니다. 새 실행을 시작하세요.")
         if (meta["structure"].lower() != row["sid"].lower()
                 or saved_protein(folder, None) != pdb
                 or ("receptor_sha256" in meta and
@@ -395,6 +404,56 @@ def cache_key(context, smiles):
     return hashlib.sha256(json.dumps(["cache-v2", context, smiles]).encode()).hexdigest()
 
 
+def _cached(key, cid, req, site, pdb, geo, row):
+    with database() as db:
+        saved = db.execute(
+            "SELECT status,energy,detail,metrics,pose FROM cached WHERE context=? AND cid=?",
+            (key, cid),
+        ).fetchone()
+    if not saved or saved["status"] == "failed":
+        return None
+    if saved["status"] != "accepted":
+        return tuple(saved)
+    try:
+        fields = json.loads(saved["metrics"] or "{}")
+        pose, val = saved["pose"], saved["energy"]
+        validate_representative(req, fields, cid, val)
+        validate_pose(fields, None, pose, cid, req["pocket"], val)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+    if "removed_overlap" not in fields:
+        fields["removed_overlap"] = overlap_names(site[5], pdbqt_xyz(pose.splitlines()))
+    if fields.get("pose_sha256") == hashlib.sha256(pose.encode()).hexdigest():
+        ctx = describe(pdb, geo["selection"], row, pose)
+        fields.update(context_review=ctx["review"], context_summary=ctx["summary"])
+    return "accepted", val, saved["detail"], json.dumps(fields), pose
+
+
+def _accepted(task, req, manifest, representative, fixed=None):
+    work = task.folder
+    report = contact_report(work)
+    energies = manifest["energies"]
+    metrics = dict(
+        **pose_dispersion(work / "poses.pdbqt", len(energies)),
+        removed_overlap=manifest["quality"]["removed_overlap"],
+        poses=len(energies), contacts=len(report["residues"]), clashes=report["clash_pairs"],
+        polar=len(report["polar_pairs"]), min_A=report["min_distance_A"],
+    )
+    if representative is not None:
+        metrics["representative"] = representative
+    pose = (work / "poses.pdbqt").read_text().split("ENDMDL", 1)[0]
+    ctx = manifest.get("receptor_context")
+    if not ctx:
+        pdb, geo, row = fixed or ((work / "structure.pdb").read_text(), manifest["geometry"], manifest["pocket"])
+        ctx = describe(pdb, geo["selection"], row, pose)
+    metrics.update(accession=req["accession"], cid=task.cid, pocket=manifest["pocket"]["id"],
+                   pose_sha256=hashlib.sha256(pose.encode()).hexdigest(),
+                   context_review=ctx["review"], context_summary=ctx["summary"])
+    expected = validate_representative(req, metrics, task.cid, energies[0])
+    validate_pose(metrics, representative, pose, task.cid, expected, energies[0])
+    return "accepted", energies[0], "", json.dumps(metrics), pose
+
+
 def _run(job):
     try:
         with database() as db:
@@ -403,11 +462,15 @@ def _run(job):
                 (job,),
             ).rowcount:
                 return
+            runtime = parallel.Runtime(db, job)
         req = json.loads(getjob(job)["request"])
+        parallel.check(req)
         pocket_policy.check(req, panel=True)
         if req.get("engine") and req["engine"] != engine_signature(req.get("cpu")):
             raise ValueError("접수 시점과 계산 환경이 달라졌습니다. 새 실행을 시작하세요.")
         items = members(req)
+        if len({r["id"] for r in items}) != len(items):
+            raise ValueError("패널 화합물 ID가 중복되었습니다.")
         budget = min(len(items), req["budget"])
         folder = RUNS / job
         folder.mkdir(exist_ok=True)
@@ -436,6 +499,8 @@ def _run(job):
             context, (row, site, geo, pdb, size, present, prepared) = prepare_fixed_run(
                 job, req, folder
             )
+            if not all((folder / name).is_file() for name in ("receptor.pdbqt", "structure.pdb")):
+                raise ValueError("저장된 수용체 또는 구조 파일이 없습니다. 새 실행을 시작하세요.")
         adaptive = req["strategy"] == "hierarchy"
         # A hierarchy replays earlier decisions, including failed observations.
         # Fixed sequences can retry failures without changing the sample.
@@ -447,164 +512,132 @@ def _run(job):
         policy = hierarchy_plan(items, budget) if adaptive else None
         sequence = iter(items if req["strategy"] == "full" else items[:budget])
         val = None
-        with TemporaryDirectory(dir=folder) as temp:
-            work = Path(temp)
+        workers = parallel.width(req)
+
+        def publish(db, step=None):
+            runtime.save(db)
+            if step is None:
+                n = len(runtime.active)
+                step = f"화합물 {n}종 동시 처리 중" if n > 1 else ("화합물 1종 처리 중" if n else "다음 화합물 준비")
+            db.execute("UPDATE runs SET step=?,updated=? WHERE id=?", (step, time.time(), job))
+
+        def phase(task, label, step):
+            task.phase = label
+            with database() as db:
+                publish(db, step if workers == 1 else None)
+
+        def start(task, pool):
+            r, cid, work = task.row, task.cid, task.folder
+            if any(quarantined(o, conflicts) for o in r["offers"]):
+                return "excluded", None, "공급 구조 격리", None, None
             if not automatic:
-                # Stage once per panel. Windows users may lack symlink privileges.
+                key = cache_key(context, r["smiles"])
+                saved = _cached(key, cid, req, site, pdb, geo, row)
+                if saved:
+                    task.stage += " · 캐시"
+                    return saved
+                task.cache_key = key
                 for name in ("receptor.pdbqt", "structure.pdb"):
                     shutil.copyfile(folder / name, work / name)
-            while True:
-                try:
-                    if adaptive:
-                        r, stage = policy.send(val)
-                    else:
-                        r, stage = (
-                            next(sequence),
-                            "전수 도킹"
-                            if req["strategy"] == "full"
-                            else "다양성 표본 도킹",
-                        )
-                except StopIteration:
-                    break
-                cid = r["id"]
-                if cid in prior:
-                    val = prior[cid]
-                    continue
-                if getjob(job)["stop"]:
-                    transition(job, "paused", "일시 중단 · 완료된 화합물 보관")
-                    return
-                transition(job, "running", stage + " · " + r["name"])
-                ts = time.monotonic()
-                saved = None
-                if not automatic:
-                    ligand_context = cache_key(context, r["smiles"])
-                    with database() as db:
-                        saved = db.execute(
-                            "SELECT status,energy,detail,metrics,pose FROM cached WHERE context=? AND cid=?",
-                            (ligand_context, cid),
-                        ).fetchone()
-                    if saved and saved["status"] == "accepted":
-                        try:
-                            fields = json.loads(saved["metrics"] or "{}")
-                            validate_representative(req, fields, cid, saved["energy"])
-                            validate_pose(fields, None, saved["pose"], cid, req["pocket"], saved["energy"])
-                        except (ValueError, KeyError, TypeError, AttributeError):
-                            # Never promote a damaged cache entry to a new run.
-                            saved = None
-                isolated = any(quarantined(o, conflicts) for o in r["offers"])
-                if isolated:
-                    status, val, detail, metrics, pose = "excluded", None, "공급 구조 격리", None, None
-                elif saved:
-                    status, val, detail, metrics, pose = tuple(saved)
-                    if status == "accepted" and pose:
-                        fields = json.loads(metrics or "{}")
-                        if "removed_overlap" not in fields:
-                            fields["removed_overlap"] = overlap_names(site[5], pdbqt_xyz(pose.splitlines()))
-                        if fields.get("pose_sha256") == hashlib.sha256(pose.encode()).hexdigest():
-                            ctx = describe(pdb, geo["selection"], row, pose)
-                            fields.update(context_review=ctx["review"], context_summary=ctx["summary"])
-                        metrics = json.dumps(fields)
-                    stage += " · 캐시"
+
+            diameter = prepare_ligand({"format": "smiles", "ligand": r["smiles"]}, work)
+            if automatic:
+                def progress(step, **kwargs):
+                    transition(job, "running", r["name"] + " · " + step)
+
+                manifest = screen(work, {**req, "mode": "auto"}, diameter,
+                                  candidate_rows=candidate_rows, batch_progress=progress)
+                representative = store_representative(folder, work, manifest, cid)
+                return _accepted(task, req, manifest, representative)
+            task.log_start = time.time()
+            phase(task, "Vina 도킹 중", f"{r['name']} · {row['sid'].upper()} · {row['method']} {row['label']} · Vina 도킹 중")
+            return pool.submit(dock_site, work, req, row, geo, diameter, present, pdb, fixed_size=size)
+
+        def handle(task, pool, done=None):
+            nonlocal val
+            try:
+                if done is None:
+                    result = start(task, pool)
+                    if isinstance(result, Future):
+                        pending[result] = task
+                        return
                 else:
-                    metrics, pose, detail, val = None, None, "", None
-                    try:
-                        transition(job, "running", r["name"] + " · 리간드 3D 구조 준비")
-                        diameter = prepare_ligand(
-                            {"format": "smiles", "ligand": r["smiles"]}, work
-                        )
-                        representative = {}
-                        if automatic:
+                    manifest = done.result()
+                    phase(task, "포즈 검사", task.row["name"] + " · 도킹 포즈 접촉 검사")
+                    select_poses(task.folder, manifest, site, prepared)
+                    result = _accepted(task, req, manifest, None, (pdb, geo, row))
+            except Excluded as exc:
+                result = ("excluded", None, str(exc), None, None)
+            except (ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
+                result = ("failed", None, str(exc)[:600], None, None)
+            status, val, detail, metrics, pose = result
+            with database() as db:
+                # Replace a failure only within the same transaction as its new result.
+                db.execute("DELETE FROM outcomes WHERE job=? AND cid=? AND status='failed'", (job, task.cid))
+                db.execute("INSERT INTO outcomes VALUES(?,?,?,?,?,?,?,?,?)",
+                           (job, task.cid, task.stage, *result, time.monotonic() - task.started))
+                if task.cache_key and status != "failed":
+                    db.execute("INSERT OR REPLACE INTO cached VALUES(?,?,?,?,?,?,?)",
+                               (task.cache_key, task.cid, *result))
+                del runtime.active[task.cid]
+                publish(db)
+            prior[task.cid] = val
+            # A Windows progress reader can still hold the just-finished log.
+            for retry in range(4):
+                try:
+                    shutil.rmtree(task.folder)
+                    break
+                except PermissionError:
+                    if retry == 3:
+                        raise
+                    time.sleep(0.05)
 
-                            def progress(step, name=r["name"]):
-                                transition(job, "running", name + " · " + step)
-
-                            manifest = screen(
-                                work,
-                                {**req, "mode": "auto"},
-                                diameter,
-                                candidate_rows=candidate_rows,
-                                batch_progress=progress,
-                            )
-                            representative["representative"] = store_representative(
-                                folder, work, manifest, cid
-                            )
-                        else:
-                            site_label = f"{r['name']} · {row['sid'].upper()} · {row['method']} {row['label']}"
-                            (work / "vina.log").unlink(missing_ok=True)
-                            transition(job, "running", site_label + " · Vina 도킹 중")
-                            manifest = dock_site(
-                                work,
-                                req,
-                                row,
-                                geo,
-                                diameter,
-                                present,
-                                pdb,
-                                fixed_size=size,
-                            )
-                            transition(job, "running", site_label + " · 도킹 포즈 접촉 검사")
-                            select_poses(work, manifest, site, prepared)
-                        report = contact_report(work)
-                        val = manifest["energies"][0]
-                        metrics = json.dumps(
-                            dict(
-                                **pose_dispersion(
-                                    work / "poses.pdbqt", len(manifest["energies"])
-                                ),
-                                **representative,
-                                removed_overlap=manifest["quality"]["removed_overlap"],
-                                poses=len(manifest["energies"]),
-                                contacts=len(report["residues"]),
-                                clashes=report["clash_pairs"],
-                                polar=len(report["polar_pairs"]),
-                                min_A=report["min_distance_A"],
-                            )
-                        )
-                        pose = (work / "poses.pdbqt").read_text().split("ENDMDL", 1)[0]
-                        ctx = manifest.get("receptor_context") or describe(pdb, geo["selection"], row, pose)
-                        metrics = json.dumps(dict(json.loads(metrics),
-                            accession=req["accession"], cid=cid, pocket=manifest["pocket"]["id"],
-                            pose_sha256=hashlib.sha256(pose.encode()).hexdigest(),
-                            context_review=ctx["review"], context_summary=ctx["summary"]))
-                        status = "accepted"
-                    except Excluded as e:
-                        val = None
-                        status = "excluded"
-                        detail = str(e)
-                    except (ValueError, RuntimeError, subprocess.TimeoutExpired) as e:
-                        val = None
-                        status = "failed"
-                        detail = str(e)[:600]
-                with database() as db:
-                    # Keep the old failure until its replacement commits. INSERT
-                    # advances the same timing checkpoint as a first attempt.
-                    db.execute(
-                        "DELETE FROM outcomes WHERE job=? AND cid=? AND status='failed'",
-                        (job, cid),
-                    )
-                    db.execute(
-                        "INSERT INTO outcomes VALUES(?,?,?,?,?,?,?,?,?)",
-                        (
-                            job,
-                            cid,
-                            stage,
-                            status,
-                            val,
-                            detail,
-                            metrics,
-                            pose,
-                            time.monotonic() - ts,
-                        ),
-                    )
-                    if not automatic and not isolated and not saved and status != "failed":
-                        db.execute(
-                            "INSERT OR REPLACE INTO cached VALUES(?,?,?,?,?,?,?)",
-                            (ligand_context, cid, status, val, detail, metrics, pose),
-                        )
-                prior[cid] = val
+        pending = {}
+        exhausted = stopped = False
+        try:
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="vina") as pool:
+                while True:
+                    # Never prequeue an entire panel. Drain completions before refilling slots.
+                    for future in list(pending):
+                        if future.done():
+                            handle(pending.pop(future), pool, future)
+                    if not exhausted and not stopped:
+                        stopped = bool(getjob(job)["stop"])
+                    if not exhausted and not stopped and len(pending) < workers:
+                        if not pending or len(pending) < parallel.memory_slots():
+                            try:
+                                if adaptive:
+                                    r, stage = policy.send(val)
+                                else:
+                                    r = next(sequence)
+                                    stage = "전수 도킹" if req["strategy"] == "full" else "다양성 표본 도킹"
+                            except StopIteration:
+                                exhausted = True
+                                continue
+                            cid = r["id"]
+                            if cid in prior:
+                                val = prior[cid]
+                                continue
+                            task = parallel.Attempt(r, stage, Path(mkdtemp(dir=folder)))
+                            runtime.active[cid] = task
+                            phase(task, "구조 준비", r["name"] + " · 리간드 3D 구조 준비")
+                            handle(task, pool)
+                            continue
+                    if not pending:
+                        break
+                    wait(pending, timeout=0.5, return_when=FIRST_COMPLETED)
+        finally:
+            for task in runtime.active.values():
+                shutil.rmtree(task.folder, ignore_errors=True)
+            runtime.active.clear()
+            with database() as db:
+                runtime.save(db)
+        if stopped and len(prior) < (budget if req["strategy"] != "full" else len(items)):
+            transition(job, "paused", "일시 중단 · 완료된 화합물 보관")
+            return
         transition(job, "running", "패널 결과 정리 중")
         validation = (
-            replay(items, prior, {r["cid"]: r["seconds"] for r in done_rows(job)})
+            replay(items, prior, None if workers > 1 else {r["cid"]: r["seconds"] for r in done_rows(job)})
             if req["strategy"] == "full" and len(prior) == len(items)
             else None
         )
@@ -667,7 +700,10 @@ def current_vina_percent(folder, automatic, started):
 def comparable_times(db, req, exclude_job=""):
     """Recent uncached docking times for the same target and search settings."""
     rows = db.execute(
-        """SELECT o.seconds FROM outcomes o JOIN runs r ON r.id=o.job
+        """SELECT CASE WHEN coalesce(json_extract(r.request,'$.execution.workers'),1)>1
+             THEN t.elapsed / (SELECT count(*) FROM outcomes h WHERE h.job=o.job AND h.stage NOT LIKE '%캐시%')
+             ELSE o.seconds END AS seconds
+           FROM outcomes o JOIN runs r ON r.id=o.job LEFT JOIN panel_runtime t ON t.job=o.job
            WHERE r.id!=? AND o.status='accepted' AND o.stage NOT LIKE '%캐시%'
              AND typeof(o.seconds) IN ('integer','real') AND o.seconds>0
              AND json_valid(r.request) AND json_extract(r.request,'$.accession')=?
@@ -675,6 +711,8 @@ def comparable_times(db, req, exclude_job=""):
              AND json_extract(r.request,'$.exhaustiveness')=?
              AND coalesce(json_extract(r.request,'$.padding'),4)=?
              AND coalesce(json_extract(r.request,'$.cpu'),2)=?
+             AND coalesce(json_extract(r.request,'$.execution.workers'),1)=?
+             AND (coalesce(json_extract(r.request,'$.execution.workers'),1)=1 OR r.status='complete')
            ORDER BY r.created DESC, o.rowid DESC LIMIT 200""",
         (
             exclude_job,
@@ -683,9 +721,10 @@ def comparable_times(db, req, exclude_job=""):
             req["exhaustiveness"],
             req.get("padding", 4),
             req.get("cpu", 2),
+            parallel.width(req),
         ),
     )
-    return [r["seconds"] for r in rows if math.isfinite(r["seconds"])]
+    return [r["seconds"] for r in rows if r["seconds"] and math.isfinite(r["seconds"])]
 
 
 def panel_eta(db, run, req, outcomes, remaining):
@@ -702,6 +741,19 @@ def panel_eta(db, run, req, outcomes, remaining):
         if isinstance(r["seconds"], (int, float)) and r["seconds"] > 0
         and math.isfinite(r["seconds"]) and "캐시" not in (r["stage"] or "")
     ]
+    if parallel.width(req) > 1:
+        elapsed, active = parallel.stats(db, run["id"], True)
+        if len(samples) >= max(3, parallel.width(req)) and elapsed:
+            per_item = elapsed / len(samples)
+            source = "run"
+        else:
+            samples = comparable_times(db, req, run["id"])
+            if len(samples) < 3:
+                return {"state": "measuring"}
+            per_item, source = fmean(samples), "history"
+        # Use elapsed throughput, not the sum of overlapping ligand durations.
+        return {"state": "estimated", "finish_at": time.time() + per_item * remaining,
+                "source": source, "samples": len(samples)}
     source = "run"
     if not samples:
         history = comparable_times(db, req, run["id"])
@@ -743,7 +795,17 @@ def panel_progress(db, run, req):
     ).fetchall()
     processed = len(outcomes)
     counts = Counter(r["status"] for r in outcomes)
+    elapsed, active = parallel.stats(db, run["id"], run["status"] == "running")
+    for item in active:
+        directory = item.pop("path")
+        since = item.pop("since")
+        item["vina_percent"] = None
+        if since and item["phase"] == "Vina 도킹 중" and re.fullmatch(r"tmp[a-zA-Z0-9_-]+", directory):
+            item["vina_percent"] = vina_percent(RUNS / run["id"] / directory / "vina.log", since=since)
     return {
+        "execution": req.get("execution"),
+        "active_compounds": active,
+        "elapsed_seconds": elapsed,
         "total": total,
         "target": target,
         "processed": processed,
@@ -764,7 +826,7 @@ def summary(job):
         req = json.loads(data["request"])
         progress = panel_progress(db, data, req)
     docking_progress = {}
-    if data["status"] == "running" and data["step"].endswith(" · Vina 도킹 중"):
+    if parallel.width(req) == 1 and data["status"] == "running" and data["step"].endswith(" · Vina 도킹 중"):
         percent = current_vina_percent(
             RUNS / job, req.get("pocket") is None, data["updated"]
         )

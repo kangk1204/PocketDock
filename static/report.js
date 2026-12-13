@@ -15,6 +15,14 @@
     "탐색 강도 " + request.exhaustiveness,
     "포켓 검사 " + (request.quality_policy === "standard" && request.quality_version
       ? "표준 · " + request.quality_version : "미기록")].join(" · ");
+  if (request.execution) {
+    const e = request.execution;
+    get("settings").textContent += " · 최대 " + e.workers + "종 × CPU " + e.threads + "개";
+    if (Number.isFinite(data.elapsed_seconds))
+      get("settings").textContent += " · 패널 처리 " + Math.round(data.elapsed_seconds) + "초";
+    if (Number.isFinite(data.compound_seconds))
+      get("settings").textContent += " · 화합물별 시간 합계 " + Math.round(data.compound_seconds) + "초";
+  }
   if (request.recommendation) {
     const evidence = document.createElement("p");
     evidence.textContent = smartEvidence(request.recommendation);

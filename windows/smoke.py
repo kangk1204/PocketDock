@@ -8,6 +8,30 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 
+def check_parallel_vina(folder):
+    """Offline process and file isolation check with synthetic inputs."""
+    from concurrent.futures import ThreadPoolExecutor
+    from docking import dock_site, prepare_ligand
+
+    def single(index):
+        path = folder / f"slot {index}"
+        path.mkdir()
+        (path / "receptor.pdbqt").write_text(
+            "ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00  0.00     0.000 C\n"
+        )
+        diameter = prepare_ligand({"format":"smiles", "ligand":"CCO"},path)
+        manifest = dock_site(path, dict(accession="test",cpu=1,exhaustiveness=1),
+                             dict(method="test"), dict(center=[0,0,0],selection=[]),
+                             diameter, set(), "", fixed_size=[10,10,10])
+        return manifest["energies"], (path / "poses.pdbqt").read_bytes()
+
+    baseline = single(0)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        if list(pool.map(single, [1,2])) != [baseline, baseline]:
+            raise RuntimeError("Concurrent Vina output mismatch")
+    print("Concurrent Vina file isolation and serial comparison OK")
+
+
 def check(root):
     # Run via python -I so a missing module cannot be supplied by the checkout.
     sys.path.insert(0, str(root))
@@ -44,6 +68,13 @@ def check(root):
 
         if Preferences().threads(8) != 4:
             raise RuntimeError("Unexpected CPU default")
+        import panel_parallel
+        with patch.object(panel_parallel, "memory_slots", return_value=2):
+            layout = panel_parallel.plan(dict(pocket=1,strategy="full",exhaustiveness=4),4,"auto",50)
+        if (layout["workers"], layout["threads"]) != (2,2):
+            raise RuntimeError("Unexpected CPU allocation")
+        if "--with-vina" in sys.argv:
+            check_parallel_vina(Path(data))
         for asset in ("result-split.js", "result-split.css", "preflight.js", "preflight.css", "receptor-context.js", "receptor-context.css", "settings.js", "evaluation-queue.js", "workbench-report.html", "workbench-report.js"):
             if not (root / "static" / asset).is_file():
                 raise RuntimeError(f"Missing {asset}")

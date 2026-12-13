@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 from fastapi import HTTPException
 
 import library_runs as runs
+import panel_parallel as parallel
 from docking import JOBS, read_input, read_state, state
 from evaluation_worker import ProcessTree, StartupTimeout
 from execution_settings import Usage, available
@@ -222,18 +223,24 @@ class ExecutionService:
         req = json.loads(record["request"])
         if not isinstance(req, dict) or not req.get("accession"):
             raise ValueError("저장된 패널 입력을 확인할 수 없습니다.")
-        if req.get("cpu", 2) == cpu:
-            return True
+        parallel.check(req)
         if runs.cpu_frozen(record, req):
-            if req.get("cpu", 2) > cpu:
+            if parallel.needed(req) > cpu:
                 self.queue.pause(
-                    f"기존 계산에 CPU {req.get('cpu', 2)}개가 필요합니다. 한도를 높이거나 대기를 취소하세요"
+                    f"기존 계산에 CPU {parallel.needed(req)}개가 필요합니다. 한도를 높이거나 대기를 취소하세요"
                 )
                 return False
             return True
         if req.get("engine") != runs.engine_signature(req.get("cpu")):
             raise ValueError("접수 후 계산 환경이 변경되었습니다.")
-        req.update(cpu=cpu, engine=runs.engine_signature(cpu))
+        if "execution" in req:
+            count = len(runs.members(req))
+            if req["strategy"] != "full":
+                count = min(count, req["budget"])
+            parallel.assign(req, self.queue.preferences, count)
+        else:
+            req["cpu"] = cpu
+        req["engine"] = runs.engine_signature(req["cpu"])
         if (
             req["strategy"] == "hierarchy"
             and len(runs.members(req)) > 500

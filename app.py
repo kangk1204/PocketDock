@@ -31,6 +31,7 @@ from catalog import DB, ROOT, connect
 from docking import JOBS, parse_sdf, parse_smiles, read_state, state, verified_result, vina_percent
 from evaluation_queue import EvaluationQueue, startup_progress
 from execution_service import ExecutionService, read_job
+import panel_parallel as parallel
 from execution_settings import Preferences
 from interactions import contact_report
 from pocket_review import review
@@ -174,7 +175,7 @@ def evaluations():
                     req = json.loads(record["request"])
                     if not isinstance(req, dict):
                         raise ValueError("패널 입력을 읽을 수 없습니다.")
-                    cpu = req.get("cpu", 2) if running or record["context"] or "cpu" not in req else threads
+                    cpu = req.get("cpu", 2)
                     if running:
                         progress = library_runs.panel_progress(db, record, req)
                         eta = progress.get("eta") or {}
@@ -184,10 +185,14 @@ def evaluations():
                         total = len(library_runs.members(req))
                         n = total if req["strategy"] == "full" else min(total, req["budget"])
                         done = db.execute("SELECT count(*) FROM outcomes WHERE job=?", (job,)).fetchone()[0]
-                        if done:
-                            cpu = req.get("cpu", 2)
-                        progress = {"target": n, "processed": done}
-                        key = (req["accession"], req.get("pocket"), req["padding"], req["exhaustiveness"], cpu)
+                        if not done and not record["context"] and "cpu" in req:
+                            if "execution" in req:
+                                parallel.assign(req, prefs, n)
+                            else:
+                                req["cpu"] = threads
+                            cpu = req["cpu"]
+                        progress = {"target": n, "processed": done, "execution": req.get("execution")}
+                        key = (req["accession"], req.get("pocket"), req["padding"], req["exhaustiveness"], cpu, parallel.width(req))
                         if key not in history:
                             history[key] = library_runs.comparable_times(db, dict(req, cpu=cpu))
                         if len(history[key]) >= 3:

@@ -55,7 +55,7 @@ def runtime_files():
     if untracked:
         raise ValueError("Untracked application files: " + ", ".join(untracked))
     files = tracked_paths()
-    required = {"pocket_policy.py", "static/result-split.js", "static/result-split.css",
+    required = {"panel_parallel.py", "pocket_policy.py", "static/result-split.js", "static/result-split.css",
                 "preflight.py", "static/preflight.css", "static/preflight.js",
                 "receptor_context.py", "static/receptor-context.js", "static/receptor-context.css",
                 "analysis_reports.py", "repeat_api.py", "evaluation_worker.py",
@@ -108,7 +108,7 @@ def build():
             for rel in files:
                 archive.write(ROOT / rel, rel)
             for rel in (
-                "tools/af2_v1_anchors.tsv", "tools/Vina-LICENSE",
+                "tools/benchmark_parallel.py", "tools/af2_v1_anchors.tsv", "tools/Vina-LICENSE",
                 "README.md", "README.ko.md", "docs/Results.md", "docs/Reference-KO.md",
                 "docs/cluster-audit.md", "docs/Release-Notes.md",
                 "docs/Pocket-validation.md", "docs/curation-v4-validation.md",
@@ -183,6 +183,33 @@ exit /b %RESULT%
         "Release-Notes.md",
         "Third-Party-Notices.txt",
     ]
+    if team:
+        benchmark = r"""@echo off
+setlocal
+chcp 65001 >nul
+set "APP=%LOCALAPPDATA%\Programs\PocketDockRC\@BUILD@"
+set "POCKETDOCK_DATA=%LOCALAPPDATA%\PocketDock\data"
+set "OUT=%~dp0PocketDock-Benchmark-%RANDOM%-%RANDOM%.jsonl"
+if not exist "%APP%\.venv\Scripts\python.exe" (
+  echo 이 폴더의 PocketDock-Setup.exe로 먼저 설치해 주세요.
+  pause
+  exit /b 1
+)
+echo 설치와 라이브러리 준비를 마치고 서버 창을 닫은 뒤 실행하세요.
+echo CPU 50%%로 BRD4 10종과 50종을 순차 및 자동 모드로 비교합니다.
+echo 이 창을 열어 두세요. 기록은 이 폴더에 저장됩니다.
+choice /M "Start benchmark"
+if errorlevel 2 exit /b 0
+"%APP%\.venv\Scripts\python.exe" -I -X utf8 "%APP%\tools\benchmark_parallel.py" --sizes 10 50 --targets O60885 --cpu 50 --repeat 1 --exports --output "%OUT%"
+set "RESULT=%ERRORLEVEL%"
+if "%RESULT%"=="0" (echo 비교 완료) else (echo 비교 실패. 위 내용을 확인해 주세요.)
+echo %OUT%
+pause
+exit /b %RESULT%
+"""
+        benchmark = benchmark.replace("@BUILD@", f"{VERSION}-{payload_id}")
+        (DIST / "PocketDock-Benchmark.cmd").write_bytes(benchmark.replace("\n", "\r\n").encode())
+        names.append("PocketDock-Benchmark.cmd")
     with (DIST / "SHA256SUMS.txt").open("w", encoding="utf-8") as sums:
         for name in names:
             print(
