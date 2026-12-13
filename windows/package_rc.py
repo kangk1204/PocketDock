@@ -63,6 +63,20 @@ def runtime_files():
     return files
 
 
+def check_windows_lock(lock):
+    """Install the packaged lock into an empty target, even on a non-Windows builder."""
+    uv = ROOT / "windows/uv.exe" if os.name == "nt" else "uv"
+    with tempfile.TemporaryDirectory() as target:
+        subprocess.run(
+            [uv, "pip", "install", "--target", target,
+             "--python-platform", "x86_64-pc-windows-msvc", "--python-version", "3.11",
+             "--only-binary", ":all:", "--require-hashes", "-r", lock],
+            env=dict(os.environ, UV_NO_CONFIG="1"),
+            check=True,
+        )
+    print("Windows x64 package hashes and dependencies OK", flush=True)
+
+
 def build():
     if VERSION in {"0.3.0-rc.8", "0.3.0-rc.9"}:
         raise ValueError("Withdrawn release: PDB lookup fails (R-01)")
@@ -111,6 +125,7 @@ def build():
             )
             unpacked = folder / "smoke"
             check.extractall(unpacked)
+        check_windows_lock(unpacked / "requirements.lock")
         subprocess.run(
             [sys.executable, "-I", ROOT / "windows/smoke.py", unpacked],
             check=True,
