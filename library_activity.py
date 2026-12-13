@@ -9,7 +9,7 @@ from urllib.parse import urljoin
 
 import requests
 
-from library_runs import RUNS, getjob, members, result_rows
+from library_runs import RUNS, activity_binding, cached_activity, getjob, members, result_rows
 
 API = "https://www.ebi.ac.uk/chembl/api/data/"
 
@@ -28,15 +28,23 @@ def records(session, resource, field, params):
 
 def evaluate(rows, activity):
     classes = {}
+    if len({r["cid"] for r in rows}) != len(rows):
+        raise ValueError("화합물 ID가 중복되어 Ki를 비교할 수 없습니다.")
     for r in rows:
-        values = activity.get(r["cid"], [])
+        values = [v for v in activity.get(r["cid"], []) if math.isfinite(v) and v > 0]
         if not values:
             continue
         if max(values) <= 1000:
             classes[r["cid"]] = True
         elif min(values) >= 10000:
             classes[r["cid"]] = False
-    paired = [r for r in rows if r["cid"] in classes and r["energy"] is not None]
+    paired = [
+        r for r in rows
+        if r["cid"] in classes and r.get("status") == "accepted"
+        and r.get("tier") == "matched" and r.get("pose_key") == r["cid"]
+        and r.get("result_structure") and r.get("result_pocket")
+        and type(r.get("energy")) in (int, float) and math.isfinite(r["energy"])
+    ]
     active = [r for r in paired if classes[r["cid"]]]
     result = {
         "measured": len(activity),
@@ -47,27 +55,42 @@ def evaluate(rows, activity):
         "ef5": None,
     }
     if len(paired) < 20 or min(result["active"], result["inactive"]) < 5:
-        return result
+        return dict(result, reason="insufficient")
+    if len({(r["result_structure"].upper(), r["result_pocket"]) for r in paired}) != 1:
+        return dict(result, reason="mixed_sites")
     cutoff = math.ceil(len(paired) * 0.05)
-    ranked = sorted(paired, key=lambda r: (r["energy"], r["cid"]))[:cutoff]
-    hits = [r for r in ranked if classes[r["cid"]]]
+    ranked = sorted(paired, key=lambda r: r["energy"])
+    if ranked[cutoff - 1]["energy"] == ranked[cutoff]["energy"]:
+        return dict(result, reason="tied_cutoff")
+    hits = [r for r in ranked[:cutoff] if classes[r["cid"]]]
     return dict(
         result,
+        top_count=cutoff, hits=len(hits),
         ef5=len(hits) / cutoff / (len(active) / len(paired)),
         active_scaffold_recall=len({r["scaffold"] for r in hits})
         / len({r["scaffold"] for r in active}),
     )
 
 
+def cached_activity_changed(job, run):
+    latest = getjob(job)
+    return latest["status"] != "complete" or activity_binding(latest) != activity_binding(run)
+
+
 def check(job):
     saved = RUNS / job / "activity.json"
-    if saved.exists():
-        return json.loads(saved.read_text())
     run = getjob(job)
     req = json.loads(run["request"])
     if run["status"] != "complete" or req["strategy"] != "full":
         raise ValueError("완료된 전수 실행에서 평가할 수 있습니다.")
-    by_chembl = {r["chembl"]: r["id"] for r in members(req) if r.get("chembl")}
+    cached = cached_activity(run)
+    if cached:
+        return cached
+    ids_by_chembl = defaultdict(set)
+    for row in members(req):
+        if row.get("chembl"):
+            ids_by_chembl[row["chembl"]].add(row["id"])
+    by_chembl = {key: next(iter(ids)) for key, ids in ids_by_chembl.items() if len(ids) == 1}
     evidence = defaultdict(list)
     with requests.Session() as session:
         targets = list(
@@ -141,11 +164,15 @@ def check(job):
                 kept.append(a)
     result = dict(
         target=target,
+        binding=activity_binding(run),
+        ambiguous_ids=len(ids_by_chembl) - len(by_chembl),
         as_of=datetime.now(UTC).isoformat(),
         endpoint="Ki (nM)",
         records=kept,
         **evaluate(result_rows(job), evidence),
     )
+    if cached_activity_changed(job, run):
+        raise ValueError("평가 중 실행 결과가 변경되었습니다. 다시 평가하세요.")
     tmp = saved.with_suffix(".tmp")
     tmp.write_text(json.dumps(result))
     tmp.replace(saved)

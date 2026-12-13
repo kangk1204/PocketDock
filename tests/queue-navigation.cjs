@@ -839,3 +839,28 @@ test("Preferences default to auto for existing users and persist serial mode", a
   assert.equal(await select.inputValue(),"serial");
   assert.deepEqual(errors,[]);
 });
+
+test("A completed panel can retry just the failures and cannot advertise 100% while retrying", async t => {
+  const {page,active,queue,responses,dialog,errors} = await panelProgress(t);
+  Object.assign(active,{status:"complete", running:false, processed:150, accepted:145, can_retry:true,
+    activity:{endpoint:"Ki (nM)",paired:30,active:9,inactive:21,reason:"mixed_sites",ef5:null}});
+  queue.items.shift();
+  await page.evaluate(async()=>{await poll();await evaluationQueue.refresh();});
+  assert.match(await page.locator("#validation").textContent(),/구조나 포켓이 달라/);
+  if (await dialog.isVisible()) await dialog.locator("#foldBatch").click();
+  const retry = page.locator("#runHeading #bannerResume");
+  await retry.waitFor({timeout:3000});
+  assert.match(await retry.innerText(),/실패한 1종/);
+  let requests = 0;
+  responses.set("/api/library/runs/"+active.id+"/resume", route=>{
+    requests++;
+    Object.assign(active,{status:"running",can_retry:false,retrying:true,activity:{},running:true});
+    return route.fulfill({json:{id:active.id}});
+  });
+  await retry.click();
+  await page.waitForFunction(()=>document.getElementById("panelPercent").textContent==="재시도 중", null,{timeout:3000});
+  assert.equal(requests,1);
+  assert.equal(await page.locator("#batchProgress").getAttribute("value"),null);
+  assert.equal(await page.locator("#validation").textContent(),"");
+  assert.deepEqual(errors,[]);
+});

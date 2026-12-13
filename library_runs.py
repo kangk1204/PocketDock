@@ -36,7 +36,7 @@ from library_catalog import (
     property_reference,
     snapshot,
 )
-from library_search import POLICY, hierarchy_plan, replay, reportable_replay
+from library_search import hierarchy_plan, replay, replay_times, reportable_replay
 from library_stereo import annotation
 from pose_rmsd import first_pose_sdf, pose_dispersion
 from quality import Excluded, inspect_site, overlap_names, pdbqt_xyz, prepared_environment, select_poses
@@ -282,7 +282,7 @@ def validate_pose(metrics, source, pose, cid, pocket, energy=None):
 def validate_representative(req, metrics, cid, energy):
     site = metrics.get("representative") or {}
     automatic = req.get("pocket") is None
-    if (metrics.get("accession", req.get("accession")) != req.get("accession")
+    if (not isinstance(site, dict) or metrics.get("accession", req.get("accession")) != req.get("accession")
             or site.get("cid", cid) != cid or bool(site) != automatic):
         raise ValueError("대표 포즈와 표적 또는 화합물이 다릅니다.")
     if type(energy) not in (float, int) or not math.isfinite(energy):
@@ -414,9 +414,13 @@ def _cached(key, cid, req, site, pdb, geo, row):
     if not saved or saved["status"] == "failed":
         return None
     if saved["status"] != "accepted":
-        return tuple(saved)
+        if saved["status"] == "excluded" and saved["energy"] is None and not saved["pose"]:
+            return tuple(saved)
+        return None
     try:
         fields = json.loads(saved["metrics"] or "{}")
+        if req.get("execution") and not bound_metrics(fields):
+            return None
         pose, val = saved["pose"], saved["energy"]
         validate_representative(req, fields, cid, val)
         validate_pose(fields, None, pose, cid, req["pocket"], val)
@@ -431,6 +435,12 @@ def _cached(key, cid, req, site, pdb, geo, row):
 
 
 def _accepted(task, req, manifest, representative, fixed=None):
+    if manifest.get("accession", req["accession"]) != req["accession"]:
+        raise ValueError("도킹 결과의 표적이 요청과 다릅니다.")
+    if fixed:
+        expected, actual = fixed[2], manifest["pocket"]
+        if any(expected.get(k) != actual.get(k) for k in ("id", "sid", "kind")):
+            raise ValueError("도킹 결과의 구조 또는 포켓이 요청과 다릅니다.")
     work = task.folder
     report = contact_report(work)
     energies = manifest["energies"]
@@ -455,11 +465,38 @@ def _accepted(task, req, manifest, representative, fixed=None):
     return "accepted", energies[0], "", json.dumps(metrics), pose
 
 
+def bound_metrics(fields):
+    return isinstance(fields, dict) and all(
+        key in fields for key in ("pose_sha256", "accession", "cid", "pocket")
+    )
+
+
+def check_outcomes(req, items, rows):
+    allowed = items[:req["budget"]] if req["strategy"] == "diverse" else items
+    ids = {item["id"] for item in allowed}
+    if (not ids or len(ids) != len(allowed) or len({row["cid"] for row in rows}) != len(rows)
+            or any(row["cid"] not in ids for row in rows)):
+        raise ValueError("저장된 결과와 선택한 패널의 화합물이 다릅니다.")
+    if req["strategy"] != "full" and len(rows) > req["budget"]:
+        raise ValueError("저장된 결과가 탐색할 화합물 수를 초과합니다.")
+    for row in rows:
+        if row["status"] == "accepted":
+            fields = json.loads(row.get("metrics") or "{}")
+            if not isinstance(fields, dict) or (req.get("execution") and not bound_metrics(fields)):
+                raise ValueError("저장된 대표 포즈의 식별 정보가 누락되었습니다.")
+            pocket = validate_representative(req, fields, row["cid"], row["energy"])
+            pose = row.get("pose")
+            if req.get("execution") or "pose_sha256" in fields or (pose and "REMARK VINA RESULT:" in pose):
+                validate_pose(fields, fields.get("representative"), pose, row["cid"], pocket, row["energy"])
+        elif row["status"] not in ("failed", "excluded") or row["energy"] is not None or row.get("pose"):
+            raise ValueError("저장된 처리 상태와 점수 또는 포즈가 일치하지 않습니다.")
+
+
 def _run(job):
     try:
         with database() as db:
             if not db.execute(
-                "UPDATE runs SET status='running',step='도킹 준비' WHERE id=? AND status='queued'",
+                "UPDATE runs SET status='running',step='도킹 준비',validation=NULL WHERE id=? AND status='queued'",
                 (job,),
             ).rowcount:
                 return
@@ -473,6 +510,8 @@ def _run(job):
         if len({r["id"] for r in items}) != len(items):
             raise ValueError("패널 화합물 ID가 중복되었습니다.")
         budget = min(len(items), req["budget"])
+        checkpoint = done_rows(job, with_pose=True)
+        check_outcomes(req, items, checkpoint)
         folder = RUNS / job
         folder.mkdir(exist_ok=True)
         automatic = req.get("pocket") is None
@@ -506,9 +545,11 @@ def _run(job):
         # A hierarchy replays earlier decisions, including failed observations.
         # Fixed sequences can retry failures without changing the sample.
         prior = {
-            r["cid"]: r["energy"] for r in done_rows(job)
+            r["cid"]: r["energy"] for r in checkpoint
             if adaptive or r["status"] != "failed"
         }
+        del checkpoint
+        visited = set()
         conflicts = quarantine()
         policy = hierarchy_plan(items, budget) if adaptive else None
         sequence = iter(items if req["strategy"] == "full" else items[:budget])
@@ -616,6 +657,7 @@ def _run(job):
                                 exhausted = True
                                 continue
                             cid = r["id"]
+                            visited.add(cid)
                             if cid in prior:
                                 val = prior[cid]
                                 continue
@@ -636,15 +678,22 @@ def _run(job):
         if stopped and len(prior) < (budget if req["strategy"] != "full" else len(items)):
             transition(job, "paused", "일시 중단 · 완료된 화합물 보관")
             return
+        target = len(items) if req["strategy"] == "full" else budget
+        if len(prior) != target or (not stopped and visited != prior.keys()):
+            raise ValueError("저장된 결과와 탐색 순서가 다릅니다. 새 실행을 시작하세요.")
+        completed = done_rows(job)
+        if completed and all(r["status"] == "failed" for r in completed):
+            hint = "계층 탐색은 새로 실행하세요. " if adaptive else ""
+            raise ValueError("모든 화합물 계산에 실패했습니다. " + hint + (completed[0]["detail"] or "실행 기록을 확인하세요."))
         transition(job, "running", "패널 결과 정리 중")
         validation = (
-            replay(items, prior, None if workers > 1 else {r["cid"]: r["seconds"] for r in done_rows(job)})
+            replay(items, prior, replay_times(req, completed))
             if req["strategy"] == "full" and len(prior) == len(items)
             else None
         )
         with database() as db:
             db.execute(
-                "UPDATE runs SET validation=?,status='complete',step='계산 완료',updated=? WHERE id=?",
+                "UPDATE runs SET validation=?,status='complete',stop=0,step='계산 완료',updated=? WHERE id=?",
                 (json.dumps(validation), time.time(), job),
             )
     except Exception as exc:  # noqa: BLE001 - record terminal state at the worker boundary
@@ -661,9 +710,9 @@ def validated(req):
             v = json.loads(r["validation"])
             p = json.loads(r["request"])
             if (
-                v
-                and v.get("policy") == POLICY
-                and v["passed"]
+                reportable_replay(v)
+                and v.get("passed") is True
+                and all(row["recall"] >= 0.8 for row in v["runs"])
                 and (p.get("pocket") is None) == (req.get("pocket") is None)
                 and p.get("cpu", 2) == req.get("cpu", 2)
                 and p["strategy"] == "full"
@@ -702,19 +751,23 @@ def comparable_times(db, req, exclude_job=""):
     """Recent uncached docking times for the same target and search settings."""
     rows = db.execute(
         """SELECT CASE WHEN coalesce(json_extract(r.request,'$.execution.workers'),1)>1
-             THEN t.elapsed / (SELECT count(*) FROM outcomes h WHERE h.job=o.job AND h.stage NOT LIKE '%캐시%')
-             ELSE o.seconds END AS seconds
+             THEN t.elapsed * 1.0 / count(*) ELSE o.seconds END AS seconds
            FROM outcomes o JOIN runs r ON r.id=o.job LEFT JOIN panel_runtime t ON t.job=o.job
-           WHERE r.id!=? AND o.status='accepted' AND o.stage NOT LIKE '%캐시%'
-             AND typeof(o.seconds) IN ('integer','real') AND o.seconds>0
+           WHERE r.id!=?
              AND json_valid(r.request) AND json_extract(r.request,'$.accession')=?
              AND json_extract(r.request,'$.pocket') IS ?
              AND json_extract(r.request,'$.exhaustiveness')=?
              AND coalesce(json_extract(r.request,'$.padding'),4)=?
              AND coalesce(json_extract(r.request,'$.cpu'),2)=?
              AND coalesce(json_extract(r.request,'$.execution.workers'),1)=?
-             AND (coalesce(json_extract(r.request,'$.execution.workers'),1)=1 OR r.status='complete')
-           ORDER BY r.created DESC, o.rowid DESC LIMIT 200""",
+           GROUP BY r.id, CASE WHEN coalesce(json_extract(r.request,'$.execution.workers'),1)=1
+                               THEN o.rowid ELSE 0 END
+           HAVING count(*)=count(CASE WHEN o.stage NOT LIKE '%캐시%' AND o.status!='failed'
+                      AND typeof(o.seconds) IN ('integer','real') AND o.seconds>0 THEN 1 END)
+              AND max(o.status='accepted')=1
+              AND (coalesce(json_extract(r.request,'$.execution.workers'),1)=1
+                   OR (r.status='complete' AND t.elapsed>0))
+           ORDER BY r.created DESC, max(o.rowid) DESC LIMIT 200""",
         (
             exclude_job,
             req["accession"],
@@ -754,7 +807,8 @@ def panel_eta(db, run, req, outcomes, remaining):
             per_item, source = fmean(samples), "history"
         # Use elapsed throughput, not the sum of overlapping ligand durations.
         return {"state": "estimated", "finish_at": time.time() + per_item * remaining,
-                "source": source, "samples": len(samples)}
+                "source": source, "samples": len(samples),
+                "unit": "panel" if source == "history" else "compound"}
     source = "run"
     if not samples:
         history = comparable_times(db, req, run["id"])
@@ -810,11 +864,35 @@ def panel_progress(db, run, req):
         "total": total,
         "target": target,
         "processed": processed,
+        "retrying": (run["status"] in ("running", "queued") and req["strategy"] != "hierarchy"
+                     and counts["failed"] > 0 and processed == target and run["step"] != "패널 결과 정리 중"),
         "accepted": counts["accepted"],
         "failed": counts["failed"],
         "excluded": counts["excluded"],
         "eta": panel_eta(db, run, req, outcomes, target - processed),
     }
+
+
+def needs_restart(req, failed, target):
+    return req["strategy"] == "hierarchy" and failed > 0 and failed == target
+
+
+def activity_binding(run):
+    # Reused job ids may have new outcomes after retrying individual compounds.
+    values = [run["id"], run["request"], run["context"], run["updated"]]
+    return hashlib.sha256(json.dumps(values).encode()).hexdigest()
+
+
+def cached_activity(run):
+    if run["status"] != "complete":
+        return {}
+    try:
+        saved = json.loads((RUNS / run["id"] / "activity.json").read_bytes())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(saved, dict) or saved.get("binding") != activity_binding(run):
+        return {}
+    return saved
 
 
 def summary(job):
@@ -835,12 +913,13 @@ def summary(job):
         if percent is not None and getjob(job)["updated"] == data["updated"]:
             docking_progress["vina_percent"] = percent
     validation = json.loads(data["validation"] or "null")
-    activity_path = RUNS / job / "activity.json"
-    activity = json.loads(activity_path.read_text()) if activity_path.exists() else {}
+    activity = cached_activity(data)
     return {
         **docking_progress,
         **progress,
-        "activity": {k: v for k, v in activity.items() if k != "records"},
+        "activity": {k: v for k, v in activity.items() if k not in ("records", "binding")},
+        "can_retry": data["status"] == "complete" and progress["failed"] > 0 and req["strategy"] != "hierarchy",
+        "restart_required": needs_restart(req, progress["failed"], progress["target"]),
         "id": job,
         "request": req,
         "property_reference": property_reference(req["version"]),
@@ -937,7 +1016,10 @@ def pose_context(protein, selection, pose, metrics, site, metadata):
 
 def result_rows(job, *, annotate=False):
     req = json.loads(getjob(job)["request"])
-    items = {r["id"]: r for r in members(req)}
+    panel_items = members(req)
+    results = done_rows(job, with_pose=True)
+    check_outcomes(req, panel_items, results)
+    items = {r["id"]: r for r in panel_items}
     # Use the original panel's frozen exclusion reasons, never the current catalog.
     standard = {}
     if req.get("profile") == "loose":
@@ -948,7 +1030,6 @@ def result_rows(job, *, annotate=False):
     version = req["version"]
     reference = property_reference(version)
     supplement = compound_index(reference) if reference and reference != version else {}
-    results = done_rows(job, with_pose=True)
     fixed = fixed_metadata(job, req)
     directory = RUNS / job
     fixed_meta = {}
@@ -1025,10 +1106,6 @@ def result_rows(job, *, annotate=False):
         # The configured pocket is an input even when no pose passed quality review.
         # Only a passing pose has a representative structure and pocket.
         accepted = result.get("status") == "accepted"
-        if accepted:
-            pid = validate_representative(req, metrics, result["cid"], result["energy"])
-            if "pose_sha256" in metrics or (pose and "REMARK VINA RESULT:" in pose):
-                validate_pose(metrics, metrics.get("representative"), pose, result["cid"], pid, result["energy"])
         # This is pose context, not an identity mismatch. Leave ranking intact.
         if accepted and metrics.get("context_review") and metrics.get("context_summary"):
             flags.append("대표 포즈 · " + metrics["context_summary"])

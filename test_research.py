@@ -63,7 +63,11 @@ class ResearchTest(unittest.TestCase):
         from library_search import POLICY
         value.update(policy=POLICY, panel=1, budget=1)
         self.assertEqual(replay_summary(dict(validation=json.dumps(value))), "")
-        value.update(panel=500, budget=150)
+        from library_search import SEEDS
+        value.update(panel=500, budget=150, valid=399,
+                     runs=[dict(seed=s, recall=0.25) for s in SEEDS])
+        self.assertEqual(replay_summary(dict(validation=json.dumps(value))), "")
+        value["valid"] = 400
         self.assertIn("25.0%", replay_summary(dict(validation=json.dumps(value))))
 
     def test_ligand_labels_bind_to_full_input(self):

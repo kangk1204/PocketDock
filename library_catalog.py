@@ -473,7 +473,13 @@ def publish(version):
 def snapshot(version):
     if len(version) != 16 or any(c not in "0123456789abcdef" for c in version):
         raise ValueError("잘못된 릴리스")
-    return json.loads((DIR / (version + ".json")).read_text())
+    path = DIR / (version + ".json")
+    if path.is_symlink():
+        raise ValueError("라이브러리 원본 파일을 확인하세요.")
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest()[:16] != version:
+        raise ValueError("라이브러리 내용과 릴리스 번호가 다릅니다.")
+    return json.loads(raw)
 
 
 @lru_cache(maxsize=3)

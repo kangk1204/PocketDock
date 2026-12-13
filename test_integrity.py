@@ -274,6 +274,10 @@ class IntegrityTests(TestCase):
             estimate = replay(rows, scores)
             self.assertEqual(estimate["valid"], n)
             self.assertEqual(estimate["passed"], n >= 400)
+        scores["25"] = -10
+        tied = replay(rows, scores)
+        self.assertTrue(tied["cutoff_tie"])
+        self.assertFalse(tied["passed"])
         scores["0"] = float("nan")
         self.assertIsNone(replay(rows, scores))
 

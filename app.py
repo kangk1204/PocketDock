@@ -184,19 +184,24 @@ def evaluations():
                     else:
                         total = len(library_runs.members(req))
                         n = total if req["strategy"] == "full" else min(total, req["budget"])
-                        done = db.execute("SELECT count(*) FROM outcomes WHERE job=?", (job,)).fetchone()[0]
+                        done, failed = db.execute(
+                            "SELECT count(*),count(CASE WHEN status='failed' THEN 1 END) FROM outcomes WHERE job=?",
+                            (job,),
+                        ).fetchone()
+                        retries = failed if req["strategy"] != "hierarchy" else 0
                         if not done and not record["context"] and "cpu" in req:
                             if "execution" in req:
                                 parallel.assign(req, prefs, n)
                             else:
                                 req["cpu"] = threads
                             cpu = req["cpu"]
-                        progress = {"target": n, "processed": done, "execution": req.get("execution")}
+                        progress = {"target": n, "processed": done, "execution": req.get("execution"),
+                                    "retrying": bool(retries and done == n)}
                         key = (req["accession"], req.get("pocket"), req["padding"], req["exhaustiveness"], cpu, parallel.width(req))
                         if key not in history:
                             history[key] = library_runs.comparable_times(db, dict(req, cpu=cpu))
                         if len(history[key]) >= 3:
-                            seconds = median(history[key]) * (n - done)
+                            seconds = median(history[key]) * (n - done + retries)
                     detail = projects.panel_label(req)
                     submitted = record["created"]
                     stopping = bool(record["stop"])

@@ -111,6 +111,21 @@ class QueueEdges(unittest.TestCase):
         req = json.loads(runs.getjob(new.hex)["request"])
         self.assertEqual((req["cpu"], req["engine"]), (2, runs.engine_signature(2)))
 
+    def test_retry_requires_failed_rows_and_keeps_the_original_ticket(self):
+        job = self.panel("complete")
+        with self.assertRaises(HTTPException) as rejected:
+            self.api["resume"](job)
+        self.assertEqual(rejected.exception.status_code, 409)
+        with runs.database() as db:
+            db.execute("INSERT INTO outcomes(job,cid,status) VALUES(?, 'x','failed')", (job.hex,))
+        with patch.object(Preferences, "threads", return_value=6):
+            self.api["resume"](job)
+            before = self.queue.ticket("library", job.hex)
+            self.assertTrue(before)
+            self.api["resume"](job)
+            self.assertEqual(before, self.queue.ticket("library", job.hex))
+        self.assertEqual(runs.done_rows(job.hex)[0]["status"], "failed")
+
     def test_full_queue_resume_keeps_failure_and_releases_no_extra_slot(self):
         job = self.panel("failed")
         before = runs.getjob(job.hex)

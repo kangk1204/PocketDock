@@ -7,8 +7,8 @@ import uuid
 from concurrent.futures import ProcessPoolExecutor
 
 from library_catalog import CATEGORIES, DIR
-from library_runs import RUNS, database, done_rows, members, run
-from library_search import replay
+from library_runs import RUNS, check_outcomes, database, done_rows, members, run
+from library_search import replay, replay_times
 
 SITES = [("P00533", 586547), ("O60885", 472324), ("P15090", 2485376)]
 
@@ -27,13 +27,15 @@ def replay_release(version):
             or req.get("group") is not None
         ):
             continue
-        rows = done_rows(job)
+        rows = done_rows(job, with_pose=True)
         if len(rows) != 500:
             continue
+        items = members(req)
+        check_outcomes(req, items, rows)
         report = replay(
-            members(req),
+            items,
             {r["cid"]: r["energy"] for r in rows},
-            {r["cid"]: r["seconds"] for r in rows},
+            replay_times(req, rows),
         )
         reports.append(
             {

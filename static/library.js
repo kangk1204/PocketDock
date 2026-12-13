@@ -1017,7 +1017,8 @@ function panelForecast(s) {
   return {
     remaining: durationText((finish - now) / 1000),
     detail: day + " " + finishClock.format(finish) + " 완료 예상",
-    basis: basis + "에서 처리한 " + eta.samples.toLocaleString() + "종 기준" + (eta.samples < 3 ? " · 초기 추정" : ""),
+    basis: eta.unit === "panel" ? basis + " " + eta.samples.toLocaleString() + "건 기준" :
+      basis + "에서 처리한 " + eta.samples.toLocaleString() + "종 기준" + (eta.samples < 3 ? " · 초기 추정" : ""),
   };
 }
 function renderEta(s) {
@@ -1050,7 +1051,7 @@ setInterval(() => { if (elapsedSince) updateElapsed(); }, 1000);
 function validationText(d) {
   const percent = n => Number((100 * n).toFixed(1)) + "%";
   const parts = [
-    "전수 결과로 계층 탐색 모의 비교",
+    "같은 패널로 계층 탐색 모의 비교",
     d.panel + "종 중 " + d.budget + "종 탐색 (" + percent(d.budget / d.panel) + ")",
   ];
   if (d.budget >= d.panel || !d.runs?.length)
@@ -1127,8 +1128,8 @@ function renderRunControls() {
     }
   }
   for (const id of ["resumeBatch", "bannerResume"]) {
-    $(id).hidden = !["paused", "failed", "cancelled"].includes(s.status);
-    setText(id, version && s.request?.version && s.request.version !== version ? "기존 패널로 재개" : "도킹 재개");
+    $(id).hidden = !!s.restart_required || (!s.can_retry && !["paused", "failed", "cancelled"].includes(s.status));
+    setText(id, s.can_retry ? "실패한 " + s.failed + "종 다시 계산" : version && s.request?.version && s.request.version !== version ? "기존 패널로 재개" : "도킹 재개");
     $(id).disabled = submitting;
   }
   if (!canPause || sending || s.stop) closePausePrompt($("batchMonitor").hidden ? "foldBatch" : "progressStatus");
@@ -1209,14 +1210,17 @@ function renderProgress(s) {
   if (hasCounts) {
     const processed = s.processed.toLocaleString("ko-KR");
     const target = s.target.toLocaleString("ko-KR");
-    const percent = panelPercent(s.processed, s.target);
+    const retrying = s.retrying;
+    const percent = retrying ? (s.status === "queued" ? "재시도 대기" : "재시도 중") : panelPercent(s.processed, s.target);
     const panelSize = s.total > s.target ? " · 전체 패널 " + s.total.toLocaleString("ko-KR") + "종" : "";
     setText("panelPercent", percent);
-    setText("runCounts", "대상 " + target + "종 중 " + processed + "종 처리" + panelSize);
+    setText("runCounts", retrying ? "이전 결과를 보관하고 실패 항목만 다시 계산합니다." :
+      "대상 " + target + "종 중 " + processed + "종 처리" + panelSize);
     summary += " · " + percent + " (" + processed + " / " + target + "종)";
     for (const bar of bars) {
       bar.max = s.target;
-      bar.value = s.processed;
+      if (retrying) bar.removeAttribute("value");
+      else bar.value = s.processed;
       bar.setAttribute("aria-valuetext", percent + " · " + $("runCounts").textContent);
     }
     setText("countAccepted", s.accepted.toLocaleString());
@@ -1247,6 +1251,7 @@ function renderProgress(s) {
   const complete = s.status === "complete";
   setText("progressTitle", complete ? "패널 도킹 요약" : "패널 도킹 진행 상황");
   const actions = complete ? $("runHeading") : $("bannerActions");
+  if ($("bannerResume").parentElement !== actions) actions.append($("bannerResume"));
   if ($("openBatchProgress").parentElement !== actions) {
     if (complete) actions.append($("openBatchProgress"));
     else actions.prepend($("openBatchProgress"));
@@ -1374,19 +1379,18 @@ async function poll(openWhenActive = false) {
   $("validation").textContent = d ? validationText(d) : "";
   if (s.activity?.endpoint) {
     const a = s.activity;
-    $("validation").textContent +=
-      " · ChEMBL Ki 측정·포즈 일치 " +
-      a.paired +
-      "종 · " +
-      (a.ef5 == null
-        ? "활성 화합물 수가 적어 비교하기 어렵습니다."
-        : "EF5% " +
-          a.ef5.toFixed(2) +
-          " · 활성 골격 회수 " +
-          Math.round(a.active_scaffold_recall * 100) +
-          "%");
+    const reasons = {
+      mixed_sites: "구조나 포켓이 달라 EF5%를 계산하지 않았습니다.",
+      tied_cutoff: "상위 5% 경계에 동점이 있어 EF5%를 계산하지 않았습니다.",
+      insufficient: "비교하려면 총 20종 이상, 활성·비활성 각각 5종 이상이 필요합니다.",
+    };
+    const detail = a.ef5 == null ? (reasons[a.reason] || "비교 자료가 부족합니다.") :
+      "상위 " + a.top_count + "종 중 활성 " + a.hits + "종 · EF5% " + a.ef5.toFixed(2) +
+      " · 활성 골격 회수 " + Math.round(a.active_scaffold_recall * 100) + "%";
+    $("validation").textContent += (d ? " · " : "") + "ChEMBL Ki와 비교 가능한 " +
+      a.paired + "종 (활성 " + a.active + "종, 비활성 " + a.inactive + "종) · " + detail;
   }
-  const resultKey = s.processed + "|" + s.status;
+  const resultKey = [s.processed, s.failed, s.accepted, s.status].join("|");
   if (last !== resultKey) {
     last = resultKey;
     results().catch((e) => {

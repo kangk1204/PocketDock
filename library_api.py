@@ -701,11 +701,20 @@ def register(app, queue, slots, worker=runs.run):
             prev = require(job)
             if prev["status"] in ("running", "queued"):
                 return {"id": job.hex}
-            if prev["status"] not in ("paused", "failed", "cancelled"):
+            req = json.loads(prev["request"])
+            with runs.database() as db:
+                failed = db.execute(
+                    "SELECT count(*) FROM outcomes WHERE job=? AND status='failed'", (job.hex,)
+                ).fetchone()[0]
+            if failed and req["strategy"] == "hierarchy" and runs.needs_restart(
+                req, failed, min(len(runs.members(req)), req["budget"])
+            ):
+                raise HTTPException(409, "계층 탐색이 모두 실패했습니다. 새 실행을 시작하세요.")
+            retry = prev["status"] == "complete" and failed and req["strategy"] != "hierarchy"
+            if not retry and prev["status"] not in ("paused", "failed", "cancelled"):
                 raise HTTPException(409, "재개할 작업이 없습니다.")
             if queue.ticket("library", job.hex):
                 raise HTTPException(409, "직전 실행을 정리하고 있습니다. 잠시 후 다시 시도하세요.")
-            req = json.loads(prev["request"])
             if parallel.needed(req) > queue.preferences.threads() and runs.cpu_frozen(prev, req):
                 raise HTTPException(409, "기존 계산의 CPU 수가 설정 한도보다 큽니다. 한도를 높이거나 새로 실행하세요.")
             with runs.database() as db:

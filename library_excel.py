@@ -177,7 +177,7 @@ def replay_summary(run):
     scores = [s.get("recall") for s in d["runs"]]
     if any(v is None for v in scores):
         return "회수율 산출 불가"
-    return (f'계층 탐색 모의 비교 · 500종 중 {d["budget"]}종 탐색 · 전수 결과 상위 {d["top"]}종 중 '
+    return (f'계층 탐색 모의 비교 · 유효 점수 {d["valid"]}종 · 같은 500종 중 {d["budget"]}종 탐색 · 전수 결과 상위 {d["top"]}종 중 '
             f'{len(scores)}회 평균 {sum(scores)/len(scores):.1%} 회수 · 실험 활성 예측 정확도와는 다른 지표입니다.')
 
 

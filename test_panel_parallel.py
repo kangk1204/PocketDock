@@ -255,7 +255,9 @@ class PanelTests(unittest.TestCase):
                 report = runs.panel_progress(db, run, self.req)
                 self.assertEqual(report["eta"]["finish_at"], 100 + 146 * 5)
             db.execute("UPDATE runs SET status='complete' WHERE id='eta'")
-            self.assertEqual(runs.comparable_times(db, self.req), [5] * 4)
+            self.assertEqual(runs.comparable_times(db, self.req), [5])
+            db.execute("UPDATE outcomes SET stage='캐시' WHERE job='eta' AND cid='0'")
+            self.assertEqual(runs.comparable_times(db, self.req), [])
             self.assertEqual(
                 runs.comparable_times(
                     db, {k: v for k, v in self.req.items() if k != "execution"}
@@ -273,6 +275,38 @@ class PanelTests(unittest.TestCase):
             runs.bind_context("saved", "new", missing_site=True)
         self.assertIsNone(runs.getjob("saved")["context"])
         self.assertEqual(runs.done_rows("saved")[0]["cid"], "cid")
+
+    def test_incomplete_cached_binding_is_not_reused(self):
+        with runs.database() as db:
+            db.execute(
+                "INSERT INTO cached VALUES(?,?,?,?,?,?,?)",
+                ("key", "1", "accepted", -1, "", "{}", "REMARK VINA RESULT: -1 0 0"),
+            )
+        self.assertIsNone(runs._cached("key", "1", self.req, None, None, None, None))
+
+    def test_total_failure_does_not_publish_success(self):
+        self.rows[:] = self.rows[:3]
+        self.bad = {row["id"]: "timeout" for row in self.rows}
+        self.queue("job")
+        runs.run("job")
+        self.assertEqual(runs.getjob("job")["status"], "failed")
+        self.assertIn("모든 화합물", runs.getjob("job")["step"])
+        self.assertEqual(len(runs.done_rows("job")), 3)
+        self.bad.clear()
+        self.resume("job")
+
+    def test_swapped_pose_blocks_resume_before_new_calculations(self):
+        self.rows[:] = self.rows[:3]
+        self.queue("job")
+        runs.run("job")
+        self.calls.clear()
+        with runs.database() as db:
+            db.execute("UPDATE outcomes SET pose=pose || 'changed' WHERE cid='1'")
+            db.execute("UPDATE runs SET status='queued'")
+        runs.run("job")
+        self.assertEqual(runs.getjob("job")["status"], "failed")
+        self.assertIn("해시", runs.getjob("job")["step"])
+        self.assertFalse(self.calls)
 
     def test_duplicate_panel_stops_before_launch(self):
         self.rows.append(self.rows[0])

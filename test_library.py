@@ -297,11 +297,11 @@ class LibraryTests(unittest.TestCase):
         )
         with (
             patch.object(
-                library_runs, "getjob", return_value={"request": '{"version":"old"}'}
+                library_runs, "getjob", return_value={"request": '{"version":"old","strategy":"full","pocket":123,"accession":"P12345"}'}
             ),
             patch.object(library_runs, "members", return_value=rows),
             patch.object(
-                library_runs, "done_rows", return_value=[{"cid": "a", "energy": -5}]
+                library_runs, "done_rows", return_value=[{"cid": "a", "status": "accepted", "metrics": None, "energy": -5}]
             ),
             patch.object(library_runs, "property_reference", return_value="new"),
             patch.object(
@@ -400,7 +400,9 @@ class LibraryTests(unittest.TestCase):
             "accession": "A",
             "pocket": 10,
         }
-        passed = json.dumps({"passed": True, "policy": POLICY})
+        from library_search import SEEDS
+        passed = json.dumps(dict(passed=True, policy=POLICY, panel=500, budget=150, top=25,
+                                 valid=400, runs=[dict(seed=s, recall=0.8) for s in SEEDS]))
         with (
             TemporaryDirectory() as folder,
             patch.object(library_runs, "RUNS", Path(folder)),

@@ -12,8 +12,25 @@ MIN_VALID_FRACTION = 0.8
 
 def reportable_replay(d):
     """Limit interpretation to the current policy and benchmark panel size."""
-    return bool(d and d.get("policy") == POLICY and d.get("panel") == 500
-                and 0 < d.get("budget", 0) < 500 and d.get("top") and d.get("runs"))
+    return (
+        isinstance(d, dict) and d.get("policy") == POLICY and d.get("panel") == 500
+        and d.get("budget") == 150 and d.get("top") == 25 and not d.get("cutoff_tie")
+        and type(d.get("valid")) is int and 500 * MIN_VALID_FRACTION <= d["valid"] <= 500
+        and isinstance(d.get("runs"), list) and len(d["runs"]) == len(SEEDS)
+        and all(isinstance(row, dict) and row.get("seed") == seed
+                and type(row.get("recall")) in (float, int) and 0 <= row["recall"] <= 1
+                for seed, row in zip(SEEDS, d["runs"]))
+    )
+
+
+def replay_times(req, rows):
+    """Summing overlapping tasks or cache hits cannot estimate sequential runtime."""
+    if req.get("execution", {}).get("workers", 1) != 1 or any(
+        "캐시" in (r["stage"] or "") or type(r["seconds"]) not in (float, int)
+        or not math.isfinite(r["seconds"]) or r["seconds"] <= 0 for r in rows
+    ):
+        return None
+    return {r["cid"]: r["seconds"] for r in rows}
 
 
 def hierarchy_plan(members, budget, seed=42):
@@ -110,9 +127,12 @@ def replay(members, results, seconds=None):
         return None
     valid = sum(v is not None for v in results.values())
     budget = max(1, math.floor(n * 0.3))
-    hits = sorted(
+    ranked = sorted(
         (k for k, v in results.items() if v is not None), key=lambda k: (results[k], k)
-    )[: max(1, math.ceil(n * 0.05))]
+    )
+    cutoff = max(1, math.ceil(n * 0.05))
+    hits = ranked[:cutoff]
+    cutoff_tie = len(ranked) > cutoff and results[hits[-1]] == results[ranked[cutoff]]
     if not hits:
         return None
     hit = set(hits)
@@ -167,8 +187,10 @@ def replay(members, results, seconds=None):
         "min_valid": math.ceil(n * MIN_VALID_FRACTION),
         "budget": budget,
         "top": len(hit),
+        "cutoff_tie": cutoff_tie,
         "runs": scores,
         "passed": n == 500
+        and not cutoff_tie
         and valid >= math.ceil(n * MIN_VALID_FRACTION)
         and len(hit) == math.ceil(n * 0.05)
         and all(r["recall"] >= 0.8 for r in scores),

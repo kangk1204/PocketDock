@@ -69,7 +69,7 @@ class ReleaseTests(unittest.TestCase):
             folder.mkdir()
             with runs.database() as db:
                 db.execute("INSERT INTO runs(id, request, status) VALUES('job', ?, 'queued')", (json.dumps(req),))
-                db.execute("INSERT INTO outcomes(job, cid, energy) VALUES('job', 'saved', -1.25)")
+                db.execute("INSERT INTO outcomes(job, cid, status, energy) VALUES('job', 'saved', 'accepted', -1.25)")
             (folder / "receptor.pdbqt").write_bytes(b"receptor")
             # Missing structure must fail without removing the checkpoint or leaving partial files.
             runs._run("job")

@@ -279,7 +279,7 @@ const evaluationQueue = (() => {
     const state = bar.querySelector(".queue-state");
     if (state.textContent !== status) state.textContent = status;
     bar.querySelector(".queue-active").textContent = active ? label(active) +
-      (active.target ? " · " + panelPercent(active.processed,active.target) : "") : "";
+      (active.retrying ? " · 재시도 중" : active.target ? " · " + panelPercent(active.processed,active.target) : "") : "";
     message.hidden = !!count;
     message.textContent = count ? "" : data.paused ?
       "대기 중인 작업이 없습니다. 새 작업을 바로 시작하려면 전체 재개를 누르세요." :
@@ -396,7 +396,8 @@ const evaluationQueue = (() => {
         const bar = row.querySelector("progress") || element("progress","eval-progress");
         bar.setAttribute("aria-label", item.acc + " 패널 처리율");
         bar.max = item.target;
-        bar.value = item.processed;
+        if (item.retrying) bar.removeAttribute("value");
+        else bar.value = item.processed;
         if (!bar.parentNode) row.append(bar);
       }
       let cancelButton = row.querySelector(".eval-cancel");
@@ -410,7 +411,8 @@ const evaluationQueue = (() => {
       }
       const parts = [];
       if (item.target) {
-        parts.push(item.running ? panelPercent(item.processed, item.target) + " · " + item.processed + "/" + item.target + "종" : item.target + "종");
+        parts.push(item.retrying ? (item.running ? "실패 항목 재시도 중" : "실패 항목 재시도 예정") :
+          item.running ? panelPercent(item.processed, item.target) + " · " + item.processed + "/" + item.target + "종" : item.target + "종");
       }
       if (item.unavailable) parts.push("작업 정보 확인 필요");
       else if (item.starting) parts.push("준비 " + item.startup_seconds + "초 경과");
