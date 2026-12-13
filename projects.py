@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 import catalog
 import library_runs
-from docking import read_state
+from docking import read_input, read_state
 from library_api import CATEGORIES, PROFILES, legacy
 from runtime_paths import DATA, VERSION
 
@@ -56,10 +56,8 @@ def panel_label(req):
 
 
 def workbench(folder: Path):
-    req = json.loads((folder / "request.json").read_text())
     state = read_state(folder / "state.json")
-    if not isinstance(req, dict) or not isinstance(req.get("accession"), str):
-        raise ValueError("워크벤치 표적 정보를 읽을 수 없습니다.")
+    info = None
     site = state.get("winner") or {}
     review = False
     if (folder / "result.json").is_file():
@@ -71,6 +69,7 @@ def workbench(folder: Path):
         site = info["pocket"]
         if not isinstance(site, dict):
             raise ValueError("저장된 포켓 정보를 읽을 수 없습니다.")
+    req = read_input(folder, info)
     submitted = state.get("submitted_at")
     if submitted is None:
         submitted = (folder / "request.json").stat().st_mtime

@@ -81,6 +81,15 @@ def main():
             data.get("version") == "a716e4fa4a4a4913" and data.get("compounds") == 6814
         )
 
+    def target_identity():
+        hits = read_api("proteins?q=SPP1")
+        return (
+            bool(hits)
+            and hits[0]["acc"] == "P10451"
+            and hits[0]["match"] == "symbol"
+            and not any(h["auto_select"] for h in hits if h["acc"] != "P10451" or not h["available"])
+        )
+
     check("package", installer)
     check(
         "windows_11_x64",
@@ -90,6 +99,7 @@ def main():
         ),
     )
     check("server", server)
+    check("target_identity", target_identity)
     check("desktop_shortcut", lambda: shortcut_ok(home))
     check("library_6814", library)
     check("projects", lambda: isinstance(read_api("projects")["items"], list))

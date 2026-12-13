@@ -376,15 +376,20 @@ class QueueTests(unittest.TestCase):
             book = load_workbook(BytesIO(archive.read(base + ".xlsx")))
             summary = dict(list(book["실행 정보"].values)[1:])
             self.assertIn("비교 중단", summary["실행 상태"])
+            self.assertEqual(summary["탐색 방식"], "자동 비교")
+            self.assertIn("품질 기준", summary["대표 포즈 선정"])
             self.assertIn(summary["실행 상태"], archive.read(base + ".html").decode())
             self.assertEqual(summary["대표 Vina 점수 (kcal/mol)"], -5.68)
         del info["vina"]
+        del info["comparison"]
         (folder / "result.json").write_text(json.dumps(info))
         with patch.object(reports, "JOBS", self.root):
             blob = reports.workbench_bundle(job, view)
         with ZipFile(BytesIO(blob)) as archive:
             book = load_workbook(BytesIO(archive.read(base + ".xlsx")))
             summary = dict(list(book["실행 정보"].values)[1:])
+            self.assertEqual(summary["탐색 방식"], "포켓 지정")
+            self.assertIn("적용하지 않았습니다", summary["대표 포즈 선정"])
             for key in ("탐색 강도", "CPU 수", "난수 시드"):
                 self.assertEqual(summary[key], "미기록")
             self.assertIn("미기록", archive.read(base + ".html").decode())

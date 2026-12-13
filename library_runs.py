@@ -21,7 +21,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from rdkit import Chem
 
 from catalog import DATA, connect
-from docking import dock_site, prepare_ligand, prepare_receptor, vina_percent
+from docking import dock_site, pose_energies, prepare_ligand, prepare_receptor, vina_percent
 from interactions import contact_report
 from library_catalog import (
     DIR,
@@ -193,6 +193,16 @@ def bind_context(job, context):
         db.execute("UPDATE runs SET context=? WHERE id=?", (context, job))
 
 
+def check_fixed_site(req, meta):
+    """Older site files only recorded the structure, not the accession or pocket."""
+    site = meta.get("pocket") or {}
+    if (not req.get("pocket") or site.get("id", req["pocket"]) != req["pocket"]
+            or meta.get("accession", req.get("accession")) != req.get("accession")
+            or (site.get("sid") and meta.get("structure")
+                and site["sid"].lower() != meta["structure"].lower())):
+        raise ValueError("저장된 수용체와 실행 표적 또는 포켓이 다릅니다.")
+
+
 def prepare_fixed_run(job, req, folder):
     row, site, geo, pdb, size = fixed_site(req)
     context = hashlib.sha256(
@@ -215,10 +225,12 @@ def prepare_fixed_run(job, req, folder):
     if not (folder / "site.json").is_file() or not receptor.exists():
         present = prepare_receptor(folder, pdb)
         meta = {
+            "accession": req["accession"],
             "geometry": geo,
             "size": size,
             "structure": row["sid"],
             "protein_sha256": hashlib.sha256(pdb.encode()).hexdigest(),
+            "receptor_sha256": hashlib.sha256(receptor.read_bytes()).hexdigest(),
             "pocket": {k: row[k] for k in ("id", "sid", "method", "label", "kind")},
             "present": sorted(present),
             "engine": engine_signature(req.get("cpu")),
@@ -228,22 +240,49 @@ def prepare_fixed_run(job, req, folder):
         tmp.write_text(json.dumps(meta))
         tmp.replace(folder / "site.json")
     else:
-        present = {
-            tuple(x) for x in json.loads((folder / "site.json").read_text())["present"]
-        }
+        meta = json.loads((folder / "site.json").read_text())
+        check_fixed_site(req, meta)
+        if (meta["structure"].lower() != row["sid"].lower()
+                or saved_protein(folder, None) != pdb
+                or ("receptor_sha256" in meta and
+                    hashlib.sha256(receptor.read_bytes()).hexdigest() != meta["receptor_sha256"])):
+            raise ValueError("저장된 수용체가 달라져 재개할 수 없습니다. 새 실행을 시작하세요.")
+        present = {tuple(x) for x in meta["present"]}
     prepared = prepared_environment(folder, present)
     return context, (row, site, geo, pdb, size, present, prepared)
 
 
-def checked_pose(metrics, source, pose, cid, pocket):
+def validate_pose(metrics, source, pose, cid, pocket, energy=None):
     """Old views have no binding metadata. Check every available field."""
     if not pose or not pose.strip():
         raise ValueError("포즈 좌표가 없습니다.")
-    if source and (source.get("cid", cid) != cid or source.get("pocket", pocket) != pocket):
-        raise ValueError("저장된 포즈의 화합물 또는 포켓이 다릅니다.")
-    expected = (source or {}).get("pose_sha256") or metrics.get("pose_sha256")
-    if expected and hashlib.sha256(pose.encode()).hexdigest() != expected:
-        raise ValueError("저장된 포즈 해시가 다릅니다.")
+    for record in (metrics, source or {}):
+        if record.get("cid", cid) != cid or record.get("pocket", pocket) != pocket:
+            raise ValueError("저장된 포즈의 화합물 또는 포켓이 다릅니다.")
+        if "pose_sha256" in record and hashlib.sha256(pose.encode()).hexdigest() != record["pose_sha256"]:
+            raise ValueError("저장된 포즈 해시가 다릅니다.")
+    if energy is not None and pose_energies(pose)[0] != energy:
+        raise ValueError("저장된 포즈와 점수가 일치하지 않습니다.")
+
+
+def validate_representative(req, metrics, cid, energy):
+    site = metrics.get("representative") or {}
+    automatic = req.get("pocket") is None
+    if (metrics.get("accession", req.get("accession")) != req.get("accession")
+            or site.get("cid", cid) != cid or bool(site) != automatic):
+        raise ValueError("대표 포즈와 표적 또는 화합물이 다릅니다.")
+    if type(energy) not in (float, int) or not math.isfinite(energy):
+        raise ValueError("대표 포즈의 점수를 확인할 수 없습니다.")
+    if site.get("candidates"):
+        winners = [c for c in site["candidates"] if c["id"] == site["pocket"]]
+        if (len(winners) != 1 or winners[0]["energy"] != energy
+                or winners[0]["sid"].lower() != site["structure"].lower()):
+            raise ValueError("대표 포즈와 후보 목록이 일치하지 않습니다.")
+    return site["pocket"] if automatic else req["pocket"]
+
+
+def checked_pose(metrics, source, pose, cid, pocket, energy=None):
+    validate_pose(metrics, source, pose, cid, pocket, energy)
     return first_pose_sdf(pose)
 
 
@@ -409,6 +448,14 @@ def _run(job):
                             "SELECT status,energy,detail,metrics,pose FROM cached WHERE context=? AND cid=?",
                             (ligand_context, cid),
                         ).fetchone()
+                    if saved and saved["status"] == "accepted":
+                        try:
+                            fields = json.loads(saved["metrics"] or "{}")
+                            validate_representative(req, fields, cid, saved["energy"])
+                            validate_pose(fields, None, saved["pose"], cid, req["pocket"], saved["energy"])
+                        except (ValueError, KeyError, TypeError, AttributeError):
+                            # Never promote a damaged cache entry to a new run.
+                            saved = None
                 isolated = any(o["sku"] in conflicts for o in r["offers"])
                 if isolated:
                     status, val, detail, metrics, pose = "excluded", None, "공급 구조 격리", None, None
@@ -481,6 +528,7 @@ def _run(job):
                         pose = (work / "poses.pdbqt").read_text().split("ENDMDL", 1)[0]
                         ctx = manifest.get("receptor_context") or describe(pdb, geo["selection"], row, pose)
                         metrics = json.dumps(dict(json.loads(metrics),
+                            accession=req["accession"], cid=cid, pocket=manifest["pocket"]["id"],
                             pose_sha256=hashlib.sha256(pose.encode()).hexdigest(),
                             context_review=ctx["review"], context_summary=ctx["summary"]))
                         status = "accepted"
@@ -515,7 +563,7 @@ def _run(job):
                     )
                     if not automatic and not isolated and not saved and status != "failed":
                         db.execute(
-                            "INSERT OR IGNORE INTO cached VALUES(?,?,?,?,?,?,?)",
+                            "INSERT OR REPLACE INTO cached VALUES(?,?,?,?,?,?,?)",
                             (ligand_context, cid, status, val, detail, metrics, pose),
                         )
                 prior[cid] = val
@@ -726,6 +774,7 @@ def fixed_metadata(job, req):
         meta = json.loads((RUNS / job / "site.json").read_text())
     except (ValueError, OSError):
         meta = {}
+    check_fixed_site(req, meta)
     if meta.get("pocket", {}).get("id") == req["pocket"]:
         return meta["pocket"]
     fallback = {"id": req["pocket"], "sid": meta.get("structure")}
@@ -734,7 +783,7 @@ def fixed_metadata(job, req):
     except (ValueError, sqlite3.Error):
         return fallback
     if meta.get("structure") and row["sid"].lower() != meta["structure"].lower():
-        return fallback
+        raise ValueError("저장된 구조와 지정된 포켓이 다릅니다.")
     return {k: row[k] for k in ("id", "sid", "method", "label", "kind")}
 
 
@@ -876,6 +925,10 @@ def result_rows(job, *, annotate=False):
         # The configured pocket is an input even when no pose passed quality review.
         # Only a passing pose has a representative structure and pocket.
         accepted = result.get("status") == "accepted"
+        if accepted:
+            pid = validate_representative(req, metrics, result["cid"], result["energy"])
+            if "pose_sha256" in metrics or (pose and "REMARK VINA RESULT:" in pose):
+                validate_pose(metrics, metrics.get("representative"), pose, result["cid"], pid, result["energy"])
         # This is pose context, not an identity mismatch. Leave ranking intact.
         if accepted and metrics.get("context_review") and metrics.get("context_summary"):
             flags.append("대표 포즈 · " + metrics["context_summary"])

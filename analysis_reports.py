@@ -56,6 +56,7 @@ def workbench_bundle(job, view):
         raise ValueError("결과와 입력을 확인하세요.")
     site = info["pocket"]
     stopped = (info.get("comparison") or {}).get("stopped")
+    mode = req.get("mode", "auto" if info.get("comparison") else "manual")
     vina = info.get("vina")
     if not isinstance(vina, dict):
         vina = {}
@@ -66,6 +67,9 @@ def workbench_bundle(job, view):
     values = [
         ("표적 단백질", req["accession"]),
         ("화합물", projects.ligand_label(req)),
+        ("탐색 방식", {"manual": "포켓 지정", "auto": "자동 비교", "all": "전체 비교"}.get(mode, "미기록")),
+        ("대표 포즈 선정", "지정한 포켓의 첫 포즈입니다. 자동 비교의 접촉·충돌 기준은 적용하지 않았습니다."
+         if mode == "manual" else "계산한 후보 중 품질 기준을 통과한 포즈에서 Vina 점수가 가장 낮은 포즈입니다."),
         ("실행 상태", "비교 중단 · 중단 전까지의 대표 포즈" if stopped else "완료"),
         ("단백질 구조", site["sid"].upper()),
         ("포켓 ID", site["id"]),

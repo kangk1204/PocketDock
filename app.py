@@ -1,4 +1,3 @@
-import hashlib
 import json
 import re
 import sqlite3
@@ -27,7 +26,7 @@ import library_runs
 import projects
 import repeat_api
 from catalog import DB, ROOT, connect
-from docking import JOBS, parse_sdf, parse_smiles, read_state, state, vina_percent
+from docking import JOBS, parse_sdf, parse_smiles, read_state, state, verified_result, vina_percent
 from evaluation_queue import EvaluationQueue, startup_progress
 from execution_service import ExecutionService, read_job
 from execution_settings import Preferences
@@ -267,20 +266,47 @@ def search(q: str = Query(min_length=1, max_length=100)):
                    JOIN proteins p ON p.acc=s.acc WHERE s.kind='PDB' AND s.sid=?
                    ORDER BY p.acc""", (term.lower(),)
             )]
-        # instr() treats user text literally, including wildcard characters.
+        # Keep exact hits even when our local catalog lacks a structure. Otherwise
+        # an alias of another protein can silently take the primary symbol's place.
         rows = db.execute(
             """
-         SELECT acc,genes,name FROM proteins p WHERE
-         (instr(lower(genes),lower(?)) OR instr(lower(name),lower(?)) OR instr(lower(acc),lower(?)))
-         AND EXISTS (SELECT 1 FROM structures s WHERE s.acc=p.acc)
-         ORDER BY CASE WHEN acc=upper(?) OR upper(substr(genes||' ',1,instr(genes||' ',' ')-1))=upper(?) THEN 0
-          WHEN instr(' '||upper(genes)||' ',' '||upper(?)||' ') THEN 1
-          WHEN lower(substr(name||' (',1,instr(name||' (',' (')-1))=lower(?) THEN 2
-          WHEN instr(lower(name),lower(?))=1 THEN 3 ELSE 4 END,length(name) LIMIT 24
+         WITH matches AS (
+           SELECT acc,genes,name,EXISTS(SELECT 1 FROM structures s WHERE s.acc=p.acc) AS available,
+             CASE WHEN acc=:term THEN 0
+               WHEN upper(substr(genes||' ',1,instr(genes||' ',' ')-1))=:term THEN 1
+               WHEN instr(' '||upper(genes)||' ',' '||:term||' ') THEN 2
+               WHEN upper(substr(name||' (',1,instr(name||' (',' (')-1))=:term THEN 3
+               WHEN instr(upper(genes),:term)=1 THEN 4
+               WHEN instr(upper(name),:term)=1 THEN 5 ELSE 6 END AS priority
+           FROM proteins p
+           WHERE instr(upper(genes),:term) OR instr(upper(name),:term) OR instr(acc,:term)
+         )
+         SELECT * FROM matches WHERE available OR priority < 4
+         ORDER BY priority,length(name),acc LIMIT 24
         """,
-            [term] * 8,
+            {"term": term.upper()},
         )
-        return hits + [dict(r) for r in rows]
+        match_types = ("accession", "symbol", "alias", "name")
+        for row in rows:
+            hit = dict(row)
+            priority = hit.pop("priority")
+            hit["match"] = match_types[priority] if priority < len(match_types) else "partial"
+            hit["available"] = bool(hit["available"])
+            hits.append(hit)
+        for hit in hits:
+            hit.setdefault("match", "pdb")
+            hit.setdefault("available", True)
+            hit["symbol"] = (hit["genes"] or "").partition(" ")[0]
+            hit["protein"] = (hit["name"] or "").partition(" (")[0]
+        # A unique accession is definitive. A symbol shared with an alias, a
+        # substring, or a multi-protein PDB always needs an explicit choice.
+        exact = [h for h in hits if h["match"] != "partial"]
+        for hit in hits:
+            hit["auto_select"] = hit["available"] and (
+                hit["match"] == "accession" or
+                (hit["match"] in ("symbol", "pdb") and len(exact) == 1)
+            )
+        return hits
 
 
 @app.get("/api/structures/{accession}")
@@ -465,18 +491,33 @@ def legacy_pose_dispersion(folder, count, include_values=False):
     return pose_dispersion(folder / "poses.pdbqt", count, include_values=include_values)
 
 
-@app.get("/api/jobs/{job}")
-def status(job: uuid.UUID):
+def job_state(job):
     try:
-        data = read_state(job_file(job, "state.json"))
+        return read_state(job_file(job, "state.json"))
     except (ValueError, OSError) as exc:
         raise HTTPException(422, "저장된 워크벤치 진행 정보를 읽을 수 없습니다.") from exc
-    request_file = JOBS / job.hex / "request.json"
+
+
+def completed_result(job, progress):
     try:
-        request_data = json.loads(request_file.read_text())
-    except (OSError, ValueError):
-        request_data = {}
+        return verified_result(JOBS / job.hex, progress)
+    except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
+        raise HTTPException(409, "저장된 입력과 결과를 대조할 수 없습니다. 원본 실행 파일을 확인하세요.") from exc
+
+
+@app.get("/api/jobs/{job}")
+def status(job: uuid.UUID):
+    data = job_state(job)
+    if data["status"] == "complete":
+        request_data = completed_result(job, data)[0]
+    else:
+        try:
+            request_data = json.loads((JOBS / job.hex / "request.json").read_text())
+        except (OSError, ValueError):
+            request_data = {}
     data["ligand_label"] = projects.ligand_label(request_data if isinstance(request_data, dict) else {})
+    if isinstance(request_data, dict):
+        data["accession"] = request_data.get("accession")
     if data["status"] in ("running", "queued"):
         data["cancel_requested"] = (JOBS / job.hex / "cancel").exists()
     queue.describe_dispatch("workbench", job.hex, data)
@@ -542,24 +583,11 @@ def cancel(job: uuid.UUID, ticket: uuid.UUID | None = None):
 
 @app.get("/api/jobs/{job}/saved-view")
 def saved_view(job: uuid.UUID):
-    state_data = status(job)
+    state_data = job_state(job)
     if state_data["status"] != "complete":
         raise HTTPException(409, "완료된 작업만 표시할 수 있습니다.")
-    req = json.loads(job_file(job, "request.json").read_text())
-    info = json.loads(job_file(job, "result.json").read_text())
+    req, info, protein, pose = completed_result(job, state_data)
     site = info["pocket"]
-    protein = job_file(job, "structure.pdb").read_text()
-    raw_pose = job_file(job, "poses.pdbqt").read_bytes()
-    pose = raw_pose.decode().replace("\r\n", "\n")
-    if (info.get("pose_sha256") and info["pose_sha256"] != hashlib.sha256(raw_pose).hexdigest()):
-        raise HTTPException(409, "저장한 포즈의 해시가 일치하지 않습니다.")
-    if info.get("input_sha256") and info["input_sha256"] != hashlib.sha256(job_file(job, "request.json").read_bytes()).hexdigest():
-        raise HTTPException(409, "저장된 리간드와 실행 입력이 일치하지 않습니다.")
-    if (info["accession"] != req["accession"]
-            or site["id"] != (req.get("pocket") or state_data.get("winner", {}).get("id"))
-            or info["energies"] != state_data["energies"]
-            or info.get("structure_sha256") != hashlib.sha256(protein.encode()).hexdigest()):
-        raise HTTPException(409, "저장한 구조와 실행 조건이 일치하지 않습니다.")
     return {"job": job.hex, "accession": req["accession"], "sid": site["sid"],
             "pocket_id": site["id"], "structure": protein, "selection": info["geometry"]["selection"],
             "receptor_context": describe(protein, info["geometry"]["selection"], site, pose)

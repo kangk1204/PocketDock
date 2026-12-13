@@ -8,7 +8,7 @@
 
 ## Windows 연구용 배포 후보
 
-Windows 11 x64용 0.3.0-rc.33은 연구팀 시험판입니다. Windows PC에서 설치와 실행을 확인할 예정입니다. [한국어 안내서](QuickStart-KO.pdf), [English guide](QuickStart-EN.pdf), [배포 안내](Release-Notes.md)를 확인하세요. 연구 데이터와 비공개 예시 보고서는 저장소에서 제외합니다.
+Windows 11 x64용 0.3.0-rc.34는 연구팀 시험판입니다. Windows PC에서 설치와 실행을 확인할 예정입니다. [한국어 안내서](QuickStart-KO.pdf), [English guide](QuickStart-EN.pdf), [배포 안내](Release-Notes.md)를 확인하세요. 연구 데이터와 비공개 예시 보고서는 저장소에서 제외합니다.
 
 Windows에서는 온라인으로 Python과 고정된 패키지를 설치하고 Vina 실행 파일의 SHA-256을 검사합니다. 사용자 자료는 %LOCALAPPDATA%\PocketDock\data에 보관합니다. 이 폴더를 설치 파일과 별도로 백업하세요. 서버는 로컬 주소에서만 열립니다.
 
@@ -24,6 +24,12 @@ macOS 또는 Linux에서 `uv`와 `curl`을 설치한 뒤 저장소 루트에서 
 ```
 
 다음 실행부터는 `./start.sh`로 서버를 시작합니다. 설치 스크립트가 Python 3.11 환경, Vina 1.2.7, UniProt의 reviewed 인간 단백질 목록과 HOTPocket v2 자료를 준비합니다. 데이터베이스를 재구축하려면 `.venv/bin/python catalog.py`를 실행합니다. 서버는 한 프로세스로 실행하며 포트를 바꾸려면 `PORT`를 지정합니다. [워크벤치 열기](http://127.0.0.1:8078/)
+
+## 표적 단백질 확인하기
+
+검색 결과에서 **유전자명과 UniProt ID**를 함께 확인하세요. 유전자명과 별칭이 서로 다른 단백질에 연결되면 직접 선택해야 합니다. **구조 없음**은 설치된 목록에 이 표적의 구조가 없다는 뜻입니다.
+
+예를 들어 오스테오폰틴은 [SPP1 · P10451](https://www.uniprot.org/uniprotkb/P10451/entry)입니다. [SGPP1 · Q9BX95](https://www.uniprot.org/uniprotkb/Q9BX95/entry)은 SPP1이라는 별칭이 있는 다른 단백질입니다. 이전 실행은 **연구노트**에서 UniProt ID로 찾으세요. Q9BX95로 계산한 결과를 오스테오폰틴 결과로 해석하면 안 됩니다.
 
 ## PDB 구조로 시작하기
 

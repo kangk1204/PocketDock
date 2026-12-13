@@ -31,6 +31,49 @@ class ReviewTests(TestCase):
             [(r["acc"], r.get("pdb")) for r in hits],
             [("A", "1abc"), ("B", "1abc"), ("C", None)],
         )
+        self.assertFalse(any(h["auto_select"] for h in hits))
+
+    def test_symbol_and_other_proteins_alias_are_never_interchangeable(self):
+        def search(term, with_structure=False):
+            db = sqlite3.connect(":memory:")
+            db.row_factory = sqlite3.Row
+            db.executescript("""
+              CREATE TABLE structures(acc,kind,sid);
+              CREATE TABLE proteins(acc,genes,name);
+              INSERT INTO proteins VALUES
+                ('P10451','SPP1 BNSP OPN PSEC0156','Osteopontin (OPN)'),
+                ('Q9BX95','SGPP1 SPP1','Sphingosine-1-phosphate phosphatase 1 (Spp1)'),
+                ('Q1MSJ5','CSPP1 CSPP','Centrosome protein');
+              INSERT INTO structures VALUES ('Q9BX95','AF','x'),('Q1MSJ5','AF','y');
+            """)
+            if with_structure:
+                db.execute("INSERT INTO structures VALUES ('P10451','AF','z')")
+            with patch("app.connect", return_value=db):
+                return app.search(term)
+
+        for available in (False, True):
+            hits = search("  spp1 ", available)
+            self.assertEqual(
+                [(h["symbol"], h["acc"], h["match"]) for h in hits],
+                [
+                    ("SPP1", "P10451", "symbol"),
+                    ("SGPP1", "Q9BX95", "alias"),
+                    ("CSPP1", "Q1MSJ5", "partial"),
+                ],
+            )
+            self.assertEqual(hits[0]["available"], available)
+            self.assertFalse(any(h["auto_select"] for h in hits))
+        for term in ("OPN", "Osteopontin", "P10451"):
+            hit = search(term)[0]
+            self.assertEqual((hit["acc"], hit["protein"]), ("P10451", "Osteopontin"))
+            self.assertFalse(hit["available"] or hit["auto_select"])
+        for term in ("sgpp1", "q9bx95"):
+            hit = search(term)[0]
+            self.assertEqual(hit["acc"], "Q9BX95")
+            self.assertTrue(hit["auto_select"])
+        self.assertFalse(search("SGPP")[0]["auto_select"])
+        self.assertFalse(search("CSPP")[0]["auto_select"])
+        self.assertFalse(search("%"))
 
     def test_metrics_do_not_mix_chains_or_confidence_types(self):
         def residue(index):

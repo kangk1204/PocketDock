@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import sqlite3
 import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -30,6 +31,21 @@ def check(root):
                 raise RuntimeError(f"Unexpected module path: {module.__file__}")
         evaluation_worker.check_worker(Path(data))
         print("Packaged worker startup OK")
+        db = sqlite3.connect(":memory:")
+        db.row_factory = sqlite3.Row
+        db.executescript("""
+            CREATE TABLE proteins(acc, genes, name);
+            CREATE TABLE structures(acc, kind, sid);
+            INSERT INTO proteins VALUES ('P10451','SPP1 OPN','Osteopontin'),
+                ('Q9BX95','SGPP1 SPP1','Sphingosine-1-phosphate phosphatase 1');
+            INSERT INTO structures VALUES ('Q9BX95','AF','sample');
+        """)
+        with patch.object(app, "connect", return_value=db):
+            hits = app.search("spp1")
+        if ([(h["acc"], h["match"]) for h in hits] != [("P10451", "symbol"), ("Q9BX95", "alias")]
+                or hits[0]["available"] or any(h["auto_select"] for h in hits)):
+            raise RuntimeError("Ambiguous target selected automatically")
+        print("Packaged target identity OK")
         path = Path(data).resolve() / "cache" / "4nr8.cif"
         url = "https://files.rcsb.org/download/4NR8.cif"
         content = b"data_4NR8\n_entry.id 4NR8\n"

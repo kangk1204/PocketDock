@@ -79,6 +79,8 @@ function filter() {
   for (const card of [...host.children]) if (!shown.has(card)) card.remove();
   visible.forEach((row,index) => {
     if (!row.card) row.card = createCard(row.r);
+    const alias = (row.r.gene || "").split(" ").slice(1).find(a => a && a.toLowerCase() === q);
+    row.card.querySelector("strong").textContent = target(row.r) + (alias ? " · 별칭 일치 (" + alias + ")" : "");
     if (host.children[index] !== row.card) host.insertBefore(row.card,host.children[index] || null);
   });
   $("count").textContent = [
@@ -318,6 +320,10 @@ async function targets(text) {
     const ids = new Set(matches.map(x => x.acc));
     if (ids.size !== 1) throw Error(key + " 표적을 특정할 수 없습니다. UniProt ID를 입력하세요.");
     const hit = matches[0];
+    if (hit.available === false)
+      throw Error([hit.symbol, hit.acc].filter(Boolean).join(" · ") + "의 구조가 현재 목록에 없습니다.");
+    if (!exact.length && hits.some(x => x.match === "alias" && x.acc !== hit.acc))
+      throw Error(key + "은 다른 표적의 별칭이기도 합니다. " + hit.symbol + "의 UniProt ID " + hit.acc + "를 확인해 입력하세요.");
     found.set(hit.acc, [(hit.genes || "").split(" ")[0], hit.acc].filter(Boolean).join(" · "));
   }
   return found;

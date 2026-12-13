@@ -36,7 +36,7 @@ function modeInfo() {
         : "직접 고른 구조와 포켓 한 곳에 도킹합니다.";
   $("coverageText").textContent =
     scope && target
-      ? target.genes.split(" ")[0] +
+      ? (target.symbol || target.acc) +
         " · 구조 " +
         scope.structures.toLocaleString() +
         "개 · 포켓 후보 " +
@@ -278,7 +278,7 @@ $("confirmStop").onclick = async () => {
   }
 };
 function runLabel(r) {
-  return r.name + " · " + (r.ligand_label || "리간드 확인 중");
+  return [r.name, r.acc !== r.name && r.acc, r.ligand_label || "리간드 확인 중"].filter(Boolean).join(" · ");
 }
 let records;
 function validRecord(r) {
@@ -476,6 +476,11 @@ async function choosePocket(index) {
     if (generation === stamp) $("message").textContent = e.message;
   }
 }
+function targetDescription(row, structure) {
+  const aliasNote = row.match === "alias" && (row.matchedPrimary
+    ? row.matchedPrimary + "과 다른 단백질입니다." : "별칭으로 선택한 표적입니다.");
+  return [row.symbol, row.acc, row.protein || row.name, structure, aliasNote].filter(Boolean).join(" · ");
+}
 async function chooseStructure(index, savedPocket) {
   const stamp = ++generation;
   resetResults();
@@ -486,11 +491,11 @@ async function chooseStructure(index, savedPocket) {
   const item = structures[index];
   if (!item) return;
   manualSite = item;
-  $("targetNote").textContent = [item.kind + " " + item.sid.toUpperCase(), target.acc, target.name].join(" · ");
+  $("targetNote").textContent = targetDescription(target, item.kind + " " + item.sid.toUpperCase());
   const path = [target.acc, item.kind, item.sid].join("/");
   $("viewSource").textContent =
     item.kind === "PDB" ? "EXPERIMENTAL · PDB" : "PREDICTED · ALPHAFOLD V1";
-  $("viewName").textContent = target.genes.split(" ")[0] || target.acc;
+  $("viewName").textContent = target.symbol || target.acc;
   $("viewerMessage").textContent = "구조와 포켓을 불러오는 중…";
   try {
     const rows = await api("/api/pockets/" + path);
@@ -539,6 +544,7 @@ async function chooseStructure(index, savedPocket) {
   }
 }
 async function chooseTarget(row, preferred, restoring = false) {
+  if (row.available === false) return;
   queryVersion++;
   const stamp = ++generation;
   if (target !== row) manualSite = null;
@@ -549,8 +555,8 @@ async function chooseTarget(row, preferred, restoring = false) {
   clearSite();
   clearDisplay();
   $("matches").hidden = true;
-  $("search").value = row.genes.split(" ")[0] || row.acc;
-  $("targetNote").textContent = (row.pdb && preferred ? "PDB " + row.pdb.toUpperCase() + " · " : "") + row.acc + " · " + row.name;
+  $("search").value = row.symbol || row.acc;
+  $("targetNote").textContent = targetDescription(row, row.pdb && preferred && "PDB " + row.pdb.toUpperCase());
   $("pocket").replaceChildren();
   $("pocket").disabled = true;
   $("struc").replaceChildren();
@@ -620,16 +626,34 @@ $("search").oninput = () => {
       if (queryVersion !== version) return;
       $("matches").replaceChildren();
       $("matches").hidden = false;
+      const first = rows[0];
+      if (first?.available === false) {
+        const alias = rows.find(r => r.match === "alias" && r.acc !== first.acc);
+        $("targetNote").textContent = [first.symbol, first.acc].filter(Boolean).join(" · ") +
+          "의 구조가 현재 목록에 없습니다." +
+          (alias ? " " + alias.symbol + " (" + alias.acc + ")은 다른 단백질입니다." : "");
+      } else if (rows.some(r => r.match === "alias"))
+        $("targetNote").textContent = "별칭이 일치하는 단백질이 있습니다. 유전자명과 UniProt ID를 확인한 뒤 선택하세요.";
       for (const r of rows) {
-        const b = el("button", r.genes.split(" ")[0] + " · " + r.acc);
-        b.append(el("div", r.name, "note"));
+        const b = el("button", [r.symbol, r.acc].filter(Boolean).join(" · "));
+        b.type = "button";
+        if (r.auto_select) b.dataset.exact = "true";
+        if (r.match === "alias") b.append(el("span", "별칭 일치", "targetTag"));
+        if (r.match === "symbol") b.append(el("span", "유전자명 일치", "targetTag"));
+        b.append(el("div", r.protein || r.name, "note"));
         if (r.pdb) b.prepend("PDB " + r.pdb.toUpperCase() + " · ");
+        if (!r.available) {
+          b.disabled = true;
+          b.append(el("div", "현재 목록에 구조 없음", "targetUnavailable"));
+        }
         b.onclick = () => {
+          const matchedPrimary = r.match === "alias" && first.match === "symbol" &&
+            first.symbol + " (" + first.acc + ")";
           if (r.pdb) {
             $("runMode").value = "manual";
             $("advanced").open = true;
           }
-          chooseTarget(r, r.pdb);
+          chooseTarget({...r, matchedPrimary}, r.pdb);
         };
         $("matches").append(b);
       }
@@ -643,8 +667,10 @@ $("search").oninput = () => {
   }, 200);
 };
 $("search").onkeydown = (e) => {
-  if (e.key === "Enter" && !$("matches").hidden)
-    $("matches").querySelector("button")?.click();
+  if (e.key === "Enter" && !e.isComposing && !$("matches").hidden) {
+    e.preventDefault();
+    $("matches").querySelector("button[data-exact]")?.click();
+  }
 };
 $("struc").onchange = (e) => chooseStructure(Number(e.target.value));
 $("pocket").onchange = (e) => choosePocket(Number(e.target.value));
@@ -1051,6 +1077,9 @@ async function observe(id) {
     });
     received = true;
     if (stamp !== resultVersion) return;
+    if (job.accession && record.acc && record.acc !== job.accession)
+      throw Error("실행 기록과 결과의 UniProt ID가 다릅니다. 연구노트에서 다시 확인하세요.");
+    if (job.accession) record.acc = job.accession;
     record.ligand_label = job.ligand_label;
     showProgress(job, record);
     if (record.status !== job.status) {
@@ -1124,6 +1153,7 @@ async function observe(id) {
         "note",
       ),
     );
+    body.append(el("p", "지정한 포켓의 Vina 점수순입니다. 자동 비교의 접촉·충돌 기준은 적용하지 않았습니다.", "note"));
     const table = document.createElement("table"),
       head = table.createTHead().insertRow();
     head.append(
@@ -1280,7 +1310,7 @@ $("launch").onclick = async () => {
   $("message").textContent = "";
   const row = selected,
     acc = target.acc,
-    name = target.genes.split(" ")[0] || acc,
+    name = target.symbol || acc,
     runMode = $("runMode").value,
     submitted = Date.now();
   showProgress(
@@ -1408,8 +1438,9 @@ window.addEventListener("hashchange", openOldHistory);
       "/api/proteins?q=" + encodeURIComponent(recent?.acc || "BRD4"),
       { signal: AbortSignal.timeout(8000) },
     );
-    if (hits.length && stamp === queryVersion)
-      await chooseTarget(hits[0], recent?.sid || "2oss", true);
+    const hit = hits.find(r => r.available && (recent?.acc
+      ? r.acc === recent.acc : r.symbol === "BRD4" && r.auto_select));
+    if (stamp === queryVersion && hit) await chooseTarget(hit, recent?.sid || "2oss", true);
   } catch (e) {
     $("message").textContent = e.message;
   }

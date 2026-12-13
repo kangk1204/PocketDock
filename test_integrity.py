@@ -1,12 +1,14 @@
 """Regression tests for input identity, source evidence and result lineage."""
 
 import csv
+import hashlib
 import io
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
+from uuid import uuid4
 
 from fastapi import HTTPException
 from openpyxl import load_workbook
@@ -14,6 +16,7 @@ from rdkit import Chem
 
 import app
 import library_runs as runs
+import projects
 from docking import parse_sdf, parse_smiles
 from library_catalog import preview_item
 from library_excel import result_workbook
@@ -22,6 +25,123 @@ from library_sources import audit_product, water_value
 
 
 class IntegrityTests(TestCase):
+    def test_completed_workbench_rejects_changed_inputs_across_routes(self):
+        job = uuid4()
+        with TemporaryDirectory() as tmp, patch.object(app, "JOBS", Path(tmp)):
+            folder = Path(tmp) / job.hex
+            folder.mkdir()
+            request = {"accession": "P10451", "pocket": 14, "ligand": "CCO"}
+            pose = b"MODEL 1\r\nREMARK VINA RESULT: -5.250 0 0\r\nENDMDL\r\n"
+            raw = json.dumps(request).encode()
+            protein = b"HEADER STRUCTURE\n"
+            info = dict(
+                job=job.hex,
+                accession="P10451",
+                pocket={"id": 14, "sid": "test"},
+                input_sha256=hashlib.sha256(raw).hexdigest(),
+                pose_sha256=hashlib.sha256(pose).hexdigest(),
+                structure_sha256=hashlib.sha256(protein).hexdigest(),
+                energies=[-5.25],
+            )
+            files = {
+                "result.json": json.dumps(info).encode(),
+                "request.json": raw,
+                "structure.pdb": protein,
+                "poses.pdbqt": pose,
+                "state.json": b'{"status":"complete","energies":[-5.25],"pose_rmsd_values_A":[0]}',
+            }
+            for name, content in files.items():
+                (folder / name).write_bytes(content)
+            self.assertEqual(app.status(job)["accession"], "P10451")
+            for name, changed in (
+                ("request.json", raw.replace(b"CCO", b"CCC")),
+                ("request.json", raw.replace(b"P10451", b"Q9BX95")),
+                ("result.json", json.dumps(dict(info, job=uuid4().hex)).encode()),
+                ("structure.pdb", b"ANOTHER"),
+                ("poses.pdbqt", pose + b" "),
+                ("state.json", files["state.json"].replace(b"5.25", b"6.25")),
+            ):
+                with self.subTest(name=name):
+                    (folder / name).write_bytes(changed)
+                    if name == "request.json":
+                        with self.assertRaises(ValueError):
+                            projects.workbench(folder)
+                    for route, args in (
+                        (app.status, ()),
+                        (app.saved_view, ()),
+                        (app.ligand_view, ()),
+                        (app.candidate_view, (14,)),
+                        (app.interactions, ()),
+                        (app.download, ("result.json",)),
+                    ):
+                        with self.assertRaises(HTTPException) as refused:
+                            route(job, *args)
+                        self.assertEqual(refused.exception.status_code, 409)
+                    (folder / name).write_bytes(files[name])
+            # Older jobs can still be checked against the scores in their original poses.
+            for key in ("job", "input_sha256", "pose_sha256"):
+                info.pop(key)
+            (folder / "result.json").write_text(json.dumps(info))
+            self.assertEqual(app.status(job)["energies"], [-5.25])
+            (folder / "poses.pdbqt").write_bytes(pose.replace(b"-5.250", b"-5.251"))
+            with self.assertRaises(HTTPException):
+                app.status(job)
+
+    def test_panel_rejects_conflicting_pockets_targets_and_scores(self):
+        req = {"accession": "P10451", "pocket": 14}
+        site = dict(accession="P10451", structure="one", pocket={"id": 14, "sid": "one"})
+        runs.check_fixed_site(req, site)
+        for invalid in (
+            dict(site, accession="Q9BX95"),
+            dict(site, structure="two"),
+            dict(site, pocket={"id": 15}),
+        ):
+            with self.assertRaises(ValueError):
+                runs.check_fixed_site(req, invalid)
+        auto = dict(req, pocket=None)
+        winner = dict(pocket=14, structure="ONE", cid="a", candidates=[dict(id=14, sid="one", energy=-5)])
+        metrics = dict(representative=winner, accession="P10451")
+        self.assertEqual(runs.validate_representative(auto, metrics, "a", -5), 14)
+        for values in (
+            (req, "a", -5),
+            (auto, "b", -5),
+            (auto, "a", -6),
+            (auto, "a", None),
+            (dict(auto, accession="Q9BX95"), "a", -5),
+        ):
+            with self.assertRaises(ValueError):
+                runs.validate_representative(values[0], metrics, *values[1:])
+        pose = "REMARK VINA RESULT: -5.000 0 0\n"
+        for invalid in (dict(pocket=99), dict(cid="b"), dict(pose_sha256="changed")):
+            with self.assertRaises(ValueError):
+                runs.validate_pose(invalid, None, pose, "a", 14, -5)
+        with self.assertRaises(ValueError):
+            runs.validate_pose({}, None, pose, "a", 14, -4.9)
+
+    def test_resuming_a_fixed_panel_checks_the_actual_receptor(self):
+        row = {"id": 14, "sid": "test", "method": "example", "label": "one", "kind": "PDB"}
+        req = {"accession": "P00533", "pocket": 14, "exhaustiveness": 1}
+        with (
+            TemporaryDirectory() as tmp,
+            patch.object(
+                runs, "fixed_site", return_value=(row, (), {"center": [0, 0, 0]}, "ATOM", [24] * 3)
+            ),
+            patch.object(runs, "engine_signature", return_value={}),
+            patch.object(runs, "bind_context"),
+            patch.object(runs, "prepare_receptor", return_value=set()) as prepare,
+            patch.object(runs, "prepared_environment"),
+        ):
+            folder = Path(tmp)
+            (folder / "structure.pdb").write_bytes(b"ATOM")
+            receptor = folder / "receptor.pdbqt"
+            receptor.write_bytes(b"first")
+            runs.prepare_fixed_run("job", req, folder)
+            runs.prepare_fixed_run("job", req, folder)
+            prepare.assert_called_once()
+            receptor.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "수용체"):
+                runs.prepare_fixed_run("job", req, folder)
+
     def test_single_sdf_preview_and_boundaries(self):
         block = Chem.MolToMolBlock(Chem.MolFromSmiles("CCO"))
         sdf = block + "> <Sample>\n1\n\n$$$$\n"

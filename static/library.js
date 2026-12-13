@@ -537,6 +537,7 @@ async function lookupTarget(level, recommendation) {
   try {
     if (level === 0) {
       const q = $("libProtein").value.trim();
+      setText("targetMessage", "");
       if (!q) return;
       const response = await fetch("/api/proteins?q=" + encodeURIComponent(q));
       if (!response.ok) throw Error("표적 검색에 실패했습니다. 다시 검색하세요.");
@@ -544,20 +545,41 @@ async function lookupTarget(level, recommendation) {
       if (v !== targetRev) return;
       $("targetHits").replaceChildren(
         ...data.map(r => {
-          const option = opt(r.acc, r.genes + " · " + r.acc);
+          const option = opt(r.acc, [
+            r.symbol, r.acc, !r.available && "구조 없음",
+            r.match === "symbol" && "유전자명 일치",
+            r.match === "alias" && "별칭 일치", r.protein
+          ].filter(Boolean).join(" · "));
+          option.disabled = !r.available;
+          option.dataset.symbol = r.symbol || "";
+          option.dataset.protein = r.protein || "";
+          option.dataset.match = r.match;
           if (r.pdb) option.dataset.pdb = r.pdb;
           return option;
         }),
       );
-      if (data.length > 1 && data.some(r => r.pdb)) {
-        const prompt = opt("", "표적 단백질을 선택하세요");
+      const first = data[0];
+      if (first && !first.auto_select) {
+        const prompt = opt("", first.available ? "표적 단백질을 선택하세요" :
+          [first.symbol, first.acc, "구조 없음"].filter(Boolean).join(" · "));
         prompt.disabled = true;
+        prompt.hidden = true;
         $("targetHits").prepend(prompt);
         $("targetHits").selectedIndex = 0;
-        setText("targetMessage", "이 PDB 구조에는 여러 단백질이 있습니다. 표적을 선택하세요.");
-        $("planMode").value = "custom";
-        $("siteMode").value = "single";
-        $("siteMode").onchange();
+        if (first.pdb) {
+          setText("targetMessage", "이 PDB 구조에는 여러 단백질이 있습니다. 표적을 선택하세요.");
+          $("planMode").value = "custom";
+          $("siteMode").value = "single";
+          $("siteMode").onchange();
+        } else if (!first.available) {
+          const alias = data.find(r => r.match === "alias" && r.acc !== first.acc);
+          setText("targetMessage", first.protein + " (" + first.acc + ")의 구조가 현재 목록에 없습니다." +
+            (alias ? " " + alias.symbol + " (" + alias.acc + ")은 다른 단백질입니다." : ""));
+        } else {
+          setText("targetMessage", data.some(r => r.match === "alias")
+            ? "별칭이 일치하는 단백질이 있습니다. 유전자명과 UniProt ID를 확인한 뒤 선택하세요."
+            : "유전자명과 UniProt ID를 확인한 뒤 목록에서 선택하세요.");
+        }
         return;
       }
     }
@@ -570,8 +592,17 @@ async function lookupTarget(level, recommendation) {
       $("siteMode").onchange();
       return;
     }
-    if (acc) setText("targetMessage", pdb && $("siteMode").value !== "single"
-      ? "구조를 지정하려면 단일 포켓 고정을 선택하세요. 현재는 이 단백질의 다른 구조도 사용합니다." : "");
+    if (acc && !$("preset").value) {
+      const hit = $("targetHits").selectedOptions[0].dataset;
+      const primary = $("targetHits").querySelector('option[data-match="symbol"]');
+      setText("targetMessage", [
+        hit.match === "alias" && "별칭으로 선택한 표적",
+        hit.symbol, acc, hit.protein,
+        hit.match === "alias" && primary && primary.value !== acc &&
+          primary.dataset.symbol + " (" + primary.value + ")과 다른 단백질입니다.",
+        pdb && $("siteMode").value !== "single" && "구조를 지정하려면 단일 포켓 고정을 선택하세요. 현재는 이 단백질의 다른 구조도 사용합니다."
+      ].filter(Boolean).join(" · "));
+    }
     if (!acc || $("siteMode").value === "auto") return;
     if ($("siteMode").value === "smart") {
       try {
@@ -665,7 +696,7 @@ function pendingPanel() {
 }
 function targetName(accession) {
   const preset = Array.from($("preset").options).find((o) => o.value.split(":")[0] === accession);
-  return preset?.text.trim() || accession;
+  return [preset?.text.trim(), accession].filter(Boolean).join(" · ");
 }
 let selectedCompound = null;
 function rememberRun(id) {
@@ -690,6 +721,7 @@ function resetRun(id) {
   last = null;
   roff = 0;
   $("resultMetrics").hidden = true;
+  $("resultScope").value = "false";
   $("resultPocket").value = "";
   $("resultPocketField").hidden = true;
   $("comparedLabel").hidden = true;
@@ -799,13 +831,37 @@ $("resultBranch").onclick = () => {
   if (selectedCompound?.status === "unsearched") extendRun(selectedCompound.group);
 };
 let resultRev = 0;
-async function results() {
+async function results(changed = false) {
   const id = job, o = roff, rev = ++resultRev;
   const scope = $("resultScope").value;
   const pocket = $("resultPocket").value;
+  const current = () => rev === resultRev && id === job && o === roff &&
+    scope === $("resultScope").value && pocket === $("resultPocket").value;
+  if (changed) {
+    error(null);
+    $("resultScroll").scrollTop = 0;
+    $("resultRows").replaceChildren();
+    inspectResult(null);
+    $("rprev").disabled = $("rnext").disabled = true;
+    $("batchOutput").setAttribute("aria-busy", "true");
+    setText("resultPage", "결과를 불러오는 중…");
+  }
   const query = ["matched", "review", "quarantined"].includes(scope) ? "&tier=" + scope : "&scaffolds=" + scope;
-  const v = await api("/runs/" + id + "/results?offset=" + o + query + (pocket ? "&pocket=" + pocket : ""), undefined, 20000);
-  if (rev !== resultRev || id !== job || o !== roff || scope !== $("resultScope").value) return;
+  let v;
+  try {
+    v = await api("/runs/" + id + "/results?offset=" + o + query + (pocket ? "&pocket=" + pocket : ""), undefined, 20000);
+  } catch (e) {
+    if (!current()) return;
+    if (!$("resultRows").children.length) {
+      $("batchOutput").setAttribute("aria-busy", "false");
+      const retry = node("button", "다시 불러오기");
+      retry.type = "button";
+      retry.onclick = () => results(true).catch(error);
+      $("resultPage").replaceChildren(retry);
+    }
+    throw e;
+  }
+  if (!current()) return;
   const sites = Object.entries(v.sites || {});
   $("resultPocketField").hidden = sites.length < 2;
   const picker = $("resultPocket");
@@ -1298,6 +1354,7 @@ function debounce(f, ms) {
 }
 $("libForm").onsubmit = (e) => {
   e.preventDefault();
+  if (!accession()) return;
   if ($("siteMode").value === "single" &&
       (manualTarget?.acc !== accession() || manualTarget?.structure !== $("structures").value ||
        manualTarget?.pocket !== $("pockets").value)) {
@@ -1305,12 +1362,7 @@ $("libForm").onsubmit = (e) => {
     return;
   }
   if (!busy && !submitting && !$("libLaunch").disabled)
-    submit(
-      pendingPanel() || {
-        ...req(),
-        request_id: crypto.randomUUID(),
-      },
-    );
+    submit({ ...req(), request_id: crypto.randomUUID() });
 };
 for (const k of ["category", "profile", "size", "membership", "memberLimit"])
   $(k).onchange = () => {
@@ -1431,18 +1483,15 @@ $("targetHits").onchange = () => { manualTarget = null; lookupTarget(1); };
 $("structures").onchange = () => lookupTarget(2);
 $("resultPocket").onchange = $("resultScope").onchange = () => {
   roff = 0;
-  $("resultScroll").scrollTop = 0;
-  results().catch(error);
+  results(true).catch(error);
 };
 $("rprev").onclick = () => {
   roff = Math.max(0, roff - 40);
-  $("resultScroll").scrollTop = 0;
-  results().catch(error);
+  results(true).catch(error);
 };
 $("rnext").onclick = () => {
   roff += 40;
-  $("resultScroll").scrollTop = 0;
-  results().catch(error);
+  results(true).catch(error);
 };
 function askToPause() {
   if (!job || $("pauseBatch").hidden || $("pauseBatch").disabled) return;

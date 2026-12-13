@@ -242,8 +242,35 @@ a:focus-visible {
   padding: 9px 10px;
   cursor: pointer;
 }
-.matches button:hover {
+.matches button:enabled:hover {
   background: #eef8f2;
+}
+.matches button:disabled {
+  opacity: 1;
+  background: #faf7f1;
+  color: #54412c;
+  cursor: not-allowed;
+}
+.targetTag {
+  display: inline-block;
+  margin-left: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.targetUnavailable {
+  color: #854414;
+  font-size: 13px;
+}
+#targetNote, #targetMessage {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+#targetMessage:not(:empty) {
+  margin: 10px 0 0;
+  line-height: 1.6;
+  color: #26483f;
+  font-size: 13px;
 }
 .divider {
   height: 1px;

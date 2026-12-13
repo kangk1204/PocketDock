@@ -57,6 +57,8 @@ def register(app, queue, workbench, submit, create_panel, recommend):
                 req = read_job(job)
             except FileNotFoundError:
                 raise HTTPException(404, "워크벤치 실행을 찾을 수 없습니다.")
+            except (OSError, ValueError) as exc:
+                raise HTTPException(409, "원본 입력과 실행 기록을 확인할 수 없습니다.") from exc
             model = workbench
         else:
             req = json.loads(library_api.require(source.id)["request"])

@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 from fastapi import HTTPException
 
 import library_runs as runs
-from docking import JOBS, read_state, state
+from docking import JOBS, read_input, read_state, state
 from evaluation_worker import ProcessTree, StartupTimeout
 from execution_settings import Usage, available
 from runtime_paths import DATA
@@ -23,6 +23,9 @@ def read_job(job, name="request"):
     path = JOBS / job / (name + ".json")
     if name == "state":
         return read_state(path)
+    result = path.parent / "result.json"
+    if name == "request" and result.is_file():
+        return read_input(path.parent, json.loads(result.read_text()))
     data = json.loads(path.read_text())
     if not isinstance(data, dict):
         raise ValueError("워크벤치 작업 정보를 읽을 수 없습니다.")

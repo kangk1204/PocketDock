@@ -65,22 +65,26 @@ def report_data(run, rows):
             view = {**candidate, "winner": winner}
             views.append(view)
             try:
+                runs.validate_representative(req, {"representative": site, **metrics}, cid, row["energy"])
                 source = site if winner else alternatives[str(pocket)]
+                if source:
+                    geometry = source
+                else:
+                    fixed = json.loads((directory / "site.json").read_text())
+                    runs.check_fixed_site(req, fixed)
+                    geometry = fixed["geometry"]
+                sdf = runs.checked_pose(metrics if winner else {}, source,
+                    poses[cid] if winner else source["pose"], cid, pocket, candidate["energy"])
                 key = source["protein_sha256"] if source else "structure"
                 if key not in proteins:
                     proteins[key] = runs.saved_protein(directory, source)
                 site_id = f"{key}-{pocket}"
-                if site_id not in sites:
-                    geometry = (
-                        source
-                        or json.loads((directory / "site.json").read_text())["geometry"]
-                    )
-                    sites[site_id] = {
-                        "protein": key,
-                        "selection": geometry["selection"],
-                    }
+                selection = geometry["selection"]
+                if site_id in sites and sites[site_id]["selection"] != selection:
+                    raise ValueError("저장된 포켓 잔기가 서로 다릅니다.")
+                sites[site_id] = {"protein": key, "selection": selection}
                 view["site"] = site_id
-                view["sdf"] = runs.checked_pose(metrics if winner else {}, source, poses[cid] if winner else source["pose"], cid, pocket)
+                view["sdf"] = sdf
                 view["receptor_context"] = row.get("receptor_context") if winner else runs.pose_context(
                     proteins[key], source["selection"], source["pose"], {}, source, site)
             except (OSError, KeyError, ValueError, TypeError, AttributeError):

@@ -220,7 +220,7 @@ const evaluationQueue = (() => {
   function detail(item) {
     const input = item.ligand_label || item.detail || "";
     const description = item.kind === "workbench" ? input.replace(/ · #([a-f0-9]{12})$/, " · 화합물 #$1") : input;
-    return [modes[item.mode], description].filter(Boolean).join(" · ");
+    return [item.gene && item.gene !== item.acc && item.acc, modes[item.mode], description].filter(Boolean).join(" · ");
   }
   const linkTo = item => item.kind === "workbench" ? "/?run=" + encodeURIComponent(item.id)
     : "/library?run=" + encodeURIComponent(item.id) + "#progress";

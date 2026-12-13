@@ -110,8 +110,9 @@
       v.winner ? "대표" : "비교", v.sid?.toUpperCase(), v.method, v.label,
       "#" + v.id, v.energy.toFixed(2) + " kcal/mol",
     ].filter(Boolean).join(" · "), v.id, false, v.winner)));
-    const firstValid = r.views.findIndex(v => v.sdf && !v.error);
-    if (firstValid >= 0 && !r.views[get("sites").selectedIndex]?.sdf) get("sites").selectedIndex = firstValid;
+    // The table shows the winner's score. Keep its error visible until the
+    // reader explicitly chooses a different pose.
+    get("sites").selectedIndex = r.views.findIndex(v => v.winner);
     get("facts").replaceChildren();
     fact("상태 · 선택 경로", [states[r.status], r.stage, r.detail, r.view_note].filter(Boolean).join(" · "));
     fact("물성 예측·계산값", propertyText(r));

@@ -47,3 +47,38 @@ test("Missing coordinates never turn a layer on", async t => {
   assert.match(await page.locator('[role=status]').textContent(), /표시하지 못했습니다/);
   assert.deepEqual(await page.evaluate(()=>window.calls),[]);
 });
+
+test("An offline report never substitutes a comparison for a missing representative", async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  const errors = [];
+  page.on("pageerror", e => errors.push(e.message));
+  await page.setContent(await require("node:fs/promises").readFile("static/report.html","utf8"));
+  await page.evaluate(() => {
+    const payload = document.createElement("script");
+    payload.type = "application/json";
+    payload.id = "data";
+    payload.textContent = JSON.stringify({
+      request:{accession:"P00533",strategy:"full"}, states:{accepted:"통과"},
+      rows:[{cid:"id", name:"Example", energy:-4, status:"accepted", warnings:[], products:[],
+             stereo:{}, offer:{}, metrics:{}, views:[
+               {id:3, winner:false, energy:-3, sid:"abc1", sdf:"other", site:"site"},
+               {id:4, winner:true, energy:-4, sid:"abc2", error:"좌표 확인 필요"}
+             ]}], sites:{site:{protein:"key",selection:[]}}, proteins:{key:"protein"}
+    });
+    document.body.append(payload);
+    window.calls = [];
+    window.drawLibraryPose = async view => window.calls.push(view.pocket_id);
+    window.setPoseVisible = () => {};
+    for (const key of ["propertyText","toxText","stereoText","auditText","identityText","poseText"])
+      window[key] = () => "";
+  });
+  await page.addScriptTag({path:path.resolve("static/report.js")});
+  assert.deepEqual(errors,[]);
+  assert.equal(await page.inputValue("#sites"), "4");
+  assert.equal(await page.textContent("#notice"), "좌표 확인 필요");
+  assert.deepEqual(await page.evaluate(() => window.calls),[]);
+  await page.selectOption("#sites","3");
+  assert.deepEqual(await page.evaluate(() => window.calls),[3]);
+  assert.deepEqual(errors,[]);
+});

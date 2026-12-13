@@ -312,6 +312,7 @@ test("Filter all records, including beyond page one, and export only matches in 
   await page.locator("#search").fill("alias");
   const links = page.locator("#items .note-head a");
   assert.equal(await links.getAttribute("href"),"/?run="+last.id);
+  assert.match(await page.textContent("#items strong"), /LATE · P01116 · 별칭 일치 \(ALIAS\)/);
   await page.locator("#sources button[value=library]").click();
   assert.equal(await links.count(),0);
   await page.locator("#reset").click();
@@ -441,7 +442,7 @@ test("Opening a finished workbench link only shows its own saved run, even with 
     data:{request_id:job.id},record:{...job,name:"old input",sid:"auto"}
   })),jobs[0]);
   await page.goto(base+"/?run="+linked.id+"#history");
-  await page.getByText("EGFR · SDF saved ligand",{exact:true}).waitFor();
+  await page.getByText("EGFR · P00533 · SDF saved ligand",{exact:true}).waitFor();
   assert.ok(await page.locator("#workspace").isHidden());
   assert.equal(await page.locator("header nav [aria-current=page]").getAttribute("href"),"/projects");
   assert.ok(await page.locator(".back-to-records").isVisible());
@@ -627,5 +628,125 @@ test("A missing queue or failed run cannot hide the panel status", async t => {
   await page.evaluate(async()=>{await poll();await evaluationQueue.refresh();});
   assert.match(await details.innerText(),/계산 도구 시작 지연/);
   assert.equal(await page.locator("#resumeBatch").isVisible(),true);
+  assert.deepEqual(errors,[]);
+});
+
+const overlappingSymbols = [
+  {genes:"SPP1 BNSP OPN", symbol:"SPP1", acc:"P10451", protein:"Osteopontin",
+    match:"symbol", available:false, auto_select:false},
+  {genes:"SGPP1 SPP1", symbol:"SGPP1", acc:"Q9BX95", protein:"Sphingosine-1-phosphate phosphatase 1",
+    match:"alias", available:true, auto_select:false},
+];
+test("An unavailable primary gene never selects another protein via Enter, panel or repeat", async t => {
+  const {page, responses, errors} = await fixture(t);
+  const calls = [];
+  page.on("request", request => {
+    if (/Q9BX95|P10451/.test(request.url()) || request.method() === "POST") calls.push(request.url());
+  });
+  responses.set("/api/proteins", route => route.fulfill({json:
+    new URL(route.request().url()).searchParams.get("q") === "SPP1" ? overlappingSymbols : []}));
+  await page.goto(base + "/");
+  await page.fill("#search", "SPP1");
+  await page.locator("#matches .targetUnavailable").waitFor();
+  assert.ok(await page.locator("#matches button").first().isDisabled());
+  assert.match(await page.innerText("#matches"), /SGPP1 · Q9BX95.*별칭 일치/);
+  await page.press("#search","Enter");
+  assert.ok(await page.locator("#launch").isDisabled());
+  assert.match(await page.innerText("#targetNote"), /SPP1 · P10451/);
+  assert.deepEqual(calls,[]);
+  responses.set("/api/coverage/Q9BX95", route => route.fulfill({json:{structures:1,pockets:3}}));
+  const coverage = page.waitForResponse(r=>r.url().includes("coverage/Q9BX95"));
+  await page.locator("#matches button").last().click();
+  await coverage;
+  assert.equal(await page.inputValue("#search"),"SGPP1");
+  assert.match(await page.innerText("#targetNote"),/SGPP1 · Q9BX95.*P10451.*다른 단백질/);
+  calls.length = 0;
+  await page.goto(base + "/library");
+  await page.evaluate(async () => {
+    document.querySelector("#preset").value = "";
+    document.querySelector("#customTarget").hidden = false;
+    document.querySelector("#libProtein").value = "SPP1";
+    await lookupTarget(0);
+  });
+  assert.equal(await page.inputValue("#targetHits"),"");
+  assert.ok(await page.locator('#targetHits option[value="P10451"]').isDisabled());
+  assert.match(await page.innerText("#targetMessage"),/Osteopontin.*SGPP1.*다른 단백질/);
+  assert.ok(await page.locator("#libLaunch").isDisabled());
+  assert.deepEqual(calls,[]);
+  await page.evaluate(() => {
+    document.querySelector("#siteMode").value = "auto";
+    const choice = document.querySelector("#targetHits");
+    choice.value = "Q9BX95";
+    choice.dispatchEvent(new Event("change"));
+  });
+  assert.match(await page.innerText("#targetMessage"),/별칭으로 선택한 표적.*SGPP1 · Q9BX95/);
+  assert.match(await page.innerText("#targetMessage"),/P10451.*다른 단백질/);
+  await page.goto(base + "/projects");
+  assert.match(await page.evaluate(() => targets("SPP1").catch(e => e.message)), /P10451.*구조/);
+  assert.deepEqual(errors,[]);
+});
+
+test("A late response for an exact accession cannot replace a subsequent ambiguous search", async t => {
+  const {page, responses, errors} = await fixture(t);
+  let release;
+  const delayed = new Promise(resolve => { release = resolve; });
+  responses.set("/api/proteins", async route => {
+    const q = new URL(route.request().url()).searchParams.get("q");
+    if (q === "Q9BX95") {
+      await delayed;
+      return route.fulfill({json:[{...overlappingSymbols[1],match:"accession",auto_select:true}]});
+    }
+    return route.fulfill({json:q === "SPP1" ? overlappingSymbols : []});
+  });
+  await page.goto(base + "/library");
+  await page.evaluate(() => {
+    document.querySelector("#preset").value = "";
+    document.querySelector("#libProtein").value = "Q9BX95";
+    window.delayedTarget = lookupTarget(0);
+    document.querySelector("#libProtein").value = "SPP1";
+    return lookupTarget(0);
+  });
+  release();
+  await page.evaluate(() => window.delayedTarget);
+  assert.equal(await page.inputValue("#targetHits"), "");
+  assert.match(await page.textContent("#targetMessage"), /Osteopontin/);
+  assert.deepEqual(errors,[]);
+});
+
+test("A failed or superseded filter cannot display an earlier compound or pose", async t => {
+  const {page, jobs, queue, responses, errors} = await fixture(t);
+  queue.items = [];
+  const id = jobs[1].id, path = "/api/library/runs/" + id + "/results";
+  const row = {cid:"old",name:"Previous compound",status:"excluded",warnings:[],products:[],offer:{},tox:{}};
+  responses.set(path, route => route.fulfill({json:{items:[row], count:1}}));
+  await page.goto(base + "/library");
+  await page.evaluate(async id => {
+    showPane("analysis");
+    job = id;
+    lastRequest = {version:"test",pocket:11};
+    document.getElementById("activeRun").hidden = document.getElementById("batchOutput").hidden = false;
+    await results();
+  }, id);
+  await page.locator("#resultRows button").click();
+  assert.equal(await page.textContent("#libPoseNote"),row.name);
+  let release;
+  const slow = new Promise(resolve => { release = resolve; });
+  responses.set(path, async route => {
+    if (route.request().url().includes("tier=review")) await slow;
+    return route.fulfill({status:409,json:{detail:"저장된 포즈와 점수가 일치하지 않습니다."}});
+  });
+  await page.selectOption("#resultScope", "review");
+  assert.equal(await page.locator("#resultRows tr").count(),0);
+  assert.equal(await page.textContent("#libPoseNote"),"");
+  assert.equal(await page.isVisible("#resultFacts"),false);
+  await page.selectOption("#resultScope","matched");
+  await page.locator("#resultPage button").waitFor();
+  responses.set(path, route => route.fulfill({json:{items:[{...row,cid:"new",name:"New compound"}],count:1}}));
+  await page.locator("#resultPage button").click();
+  await page.locator('#resultRows [data-cid="new"]').waitFor();
+  const oldResponse = page.waitForResponse(r=>r.url().includes("tier=review"));
+  release();
+  await oldResponse;
+  assert.equal(await page.textContent("#resultRows button"),"New compound");
   assert.deepEqual(errors,[]);
 });

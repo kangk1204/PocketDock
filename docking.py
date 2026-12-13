@@ -58,6 +58,55 @@ def read_state(path):
     return data
 
 
+def read_input(folder, result=None):
+    raw = (folder / "request.json").read_bytes()
+    req = json.loads(raw)
+    if not isinstance(req, dict) or not isinstance(req.get("accession"), str):
+        raise ValueError("워크벤치 표적 정보를 읽을 수 없습니다.")
+    if result is not None:
+        if not isinstance(result, dict) or result.get("job", folder.name) != folder.name:
+            raise ValueError("다른 실행의 결과입니다.")
+        if result.get("accession") != req["accession"]:
+            raise ValueError("저장된 표적과 실행 입력이 일치하지 않습니다.")
+        if "input_sha256" in result and result["input_sha256"] != hashlib.sha256(raw).hexdigest():
+            raise ValueError("저장된 리간드와 실행 입력이 일치하지 않습니다.")
+    return req
+
+
+def pose_energies(poses):
+    energies = [
+        float(x) for x in re.findall(r"^REMARK VINA RESULT:[ \t]+(\S+)", poses, re.M)
+    ]
+    if not energies or not all(np.isfinite(energies)):
+        raise ValueError("Vina 결과에서 유효한 포즈 점수를 찾을 수 없습니다.")
+    return energies
+
+
+def verified_result(folder, progress):
+    """Read one completed result, checking the available bindings before display."""
+    info = json.loads((folder / "result.json").read_text())
+    req = read_input(folder, info)
+    site = info["pocket"]
+    winner = progress.get("winner") or {}
+    if (site["id"] != (req.get("pocket") or winner.get("id"))
+            or any(winner[k] != site[k] for k in ("id", "sid", "kind") if k in winner)):
+        raise ValueError("저장한 구조와 실행 조건이 일치하지 않습니다.")
+    if (info.get("comparison") or {}).get("top") != progress.get("top"):
+        raise ValueError("저장된 후보 목록과 비교 결과가 일치하지 않습니다.")
+    raw = (folder / "poses.pdbqt").read_bytes()
+    if "pose_sha256" in info and info["pose_sha256"] != hashlib.sha256(raw).hexdigest():
+        raise ValueError("저장한 포즈의 해시가 일치하지 않습니다.")
+    pose = raw.decode().replace("\r\n", "\n")
+    energies = pose_energies(pose)
+    if (energies != info["energies"] or energies != progress["energies"]
+            or winner.get("energy", energies[0]) != energies[0]):
+        raise ValueError("저장된 포즈와 점수가 일치하지 않습니다.")
+    protein = (folder / "structure.pdb").read_bytes()
+    if info.get("structure_sha256") != hashlib.sha256(protein).hexdigest():
+        raise ValueError("저장한 단백질 구조가 일치하지 않습니다.")
+    return req, info, protein.decode(), pose
+
+
 def state(folder, status, step, **more):
     path = folder / "state.json"
     now = time.time()
@@ -234,12 +283,7 @@ def dock_site(folder, req, row, geo, diameter, present, pdb, fixed_size=None):
         1200,
     )
     poses = (folder / "poses.pdbqt").read_text()
-    energies = [
-        float(x)
-        for x in re.findall(r"^REMARK VINA RESULT:\s+(-?\d+\.\d+)", poses, re.M)
-    ]
-    if not energies or not all(np.isfinite(energies)):
-        raise ValueError("Vina 결과에서 유효한 포즈 점수를 찾을 수 없습니다.")
+    energies = pose_energies(poses)
     manifest = dict(
         accession=req["accession"],
         pocket=row,
@@ -282,6 +326,7 @@ def finish(folder, manifest, **summary):
     except (OSError, ValueError) as exc:
         manifest["interaction_error"] = str(exc)
     if (folder / "request.json").is_file():
+        manifest["job"] = folder.name
         manifest["input_sha256"] = hashlib.sha256((folder / "request.json").read_bytes()).hexdigest()
     manifest["pose_sha256"] = hashlib.sha256((folder / "poses.pdbqt").read_bytes()).hexdigest()
     (folder / "result.json").write_text(

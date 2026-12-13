@@ -731,7 +731,7 @@ def register(app, queue, slots, worker=runs.run):
             raise HTTPException(422, "화합물 ID를 확인하세요.") from exc
         with runs.database() as db:
             r = db.execute(
-                "SELECT pose,metrics FROM outcomes WHERE job=? AND cid=? AND status='accepted'",
+                "SELECT pose,metrics,energy FROM outcomes WHERE job=? AND cid=? AND status='accepted'",
                 (job.hex, cid),
             ).fetchone()
         if not r:
@@ -740,20 +740,25 @@ def register(app, queue, slots, worker=runs.run):
         try:
             metrics = json.loads(r["metrics"] or "{}")
             site = metrics.get("representative")
+            req = json.loads(run["request"])
+            energy = r["energy"]
+            selected = runs.validate_representative(req, metrics, cid, energy)
             meta = site or json.loads((directory / "site.json").read_text())
-            configured = json.loads(run["request"]).get("pocket")
-            if not site and meta.get("pocket", {}).get("id", configured) != configured:
-                raise ValueError("선택한 포켓이 저장 기록과 다릅니다.")
+            if not site:
+                runs.check_fixed_site(req, meta)
             pose = r["pose"]
-            if pocket is not None and (not site or pocket != site["pocket"]):
-                if not site or not any(c["id"] == pocket for c in site.get("candidates", [])):
+            if pocket is not None and pocket != selected:
+                candidate = next((c for c in (site or {}).get("candidates", []) if c["id"] == pocket), None)
+                if not candidate:
                     raise HTTPException(404, "이 화합물에서 저장한 후보 포켓이 아닙니다.")
+                selected = pocket
+                energy = candidate["energy"]
                 site = json.loads(views.read_text())[str(pocket)]
                 pose = site["pose"]
                 metrics = {}
             protein = runs.saved_protein(directory, site)
             selection = (site or meta["geometry"])["selection"]
-            sdf = runs.checked_pose(metrics, site, pose, cid, pocket if pocket is not None else (site or {}).get("pocket"))
+            sdf = runs.checked_pose(metrics, site, pose, cid, selected, energy)
             context = runs.pose_context(protein, selection, pose, metrics, site, meta)
         except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
             raise HTTPException(409, "저장된 수용체 또는 포즈를 검증할 수 없습니다.") from exc
