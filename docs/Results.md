@@ -24,7 +24,11 @@ To save the compound list before a run, open **라이브러리 → 화합물 목
 2. Choose **Excel + 3D 보고서 ZIP** and extract the files. Open the HTML report in Edge or Chrome to explore the 3D poses offline. Open the Excel file to review the full table and run settings.
 3. If the table includes several pockets, select one under **대표 구조와 포켓** to sort by score. Click a compound to see its pose.
 
-The table keeps the score for the representative pose. When you change **구조 · 포켓** in the viewer, the 3D model and its measurements change together.
+In the Workbench, select a row under **후보별 결과** (Candidate results). Check the pocket ID above the viewer against the same ID in the Excel sheet. The selected score, pose, and contacts refer to that candidate. Missing contacts in older runs stay unreported. Drag the divider, or focus it and use the arrow keys. Press Enter to reset the layout. On narrow screens, look below the table for the viewer.
+
+New runs record the pocket policy and its version. The [exploratory checks](Pocket-validation.md) remain disabled pending independent validation.
+
+In the Library, the table keeps the score for the representative pose. When you change **구조 · 포켓** in the viewer, the 3D model and its measurements change together.
 
 ## Compare with the original structure
 

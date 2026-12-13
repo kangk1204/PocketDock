@@ -119,10 +119,10 @@ def standalone(filename, payload, sources):
         separators=(",", ":"),
     ).replace("<", r"\u003c")
     template = (STATIC / filename).read_text().replace(
-        "</style>", (STATIC / "pose.css").read_text() + (STATIC / "receptor-context.css").read_text() + "\n</style>", 1
+        "</style>", (STATIC / "pose.css").read_text() + (STATIC / "receptor-context.css").read_text() + (STATIC / "result-split.css").read_text() + "\n</style>", 1
     )
     scripts = [
-        VENDOR / "molstar.js", STATIC / "receptor-context.js",
+        VENDOR / "molstar.js", STATIC / "receptor-context.js", STATIC / "result-split.js",
         *(STATIC / name for name in sources),
     ]
     tags = []

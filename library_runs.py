@@ -36,6 +36,7 @@ from library_stereo import annotation
 from pose_rmsd import first_pose_sdf, pose_dispersion
 from quality import Excluded, inspect_site, overlap_names, pdbqt_xyz, prepared_environment, select_poses
 import pocket_policy
+import preflight
 from runtime_paths import VINA, acquire
 from screening import candidates, csv_cell, read_candidate, screen
 from structures import site_geometry
@@ -385,6 +386,8 @@ def _run(job):
             candidate_rows = candidates(req["accession"])
             if not candidate_rows:
                 raise ValueError("표적의 구조·포켓 후보가 없습니다.")
+            if all(preflight.reason(row) for row in candidate_rows):
+                raise ValueError("사전 검사를 통과한 포켓이 없어 패널 도킹을 시작하지 않았습니다.")
             context = hashlib.sha256(
                 json.dumps(
                     [

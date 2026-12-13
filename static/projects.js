@@ -15,6 +15,8 @@ const info = r => [
   new Date(r.date).toLocaleString("ko-KR"), modes[r.mode] || r.mode, r.quality_caption && "포켓 검사 " + r.quality_caption,
   r.sid && r.sid !== "—" && r.sid.toUpperCase(), r.pocket && "포켓 " + r.pocket,
   Number.isInteger(r.processed) && !live?.has(keyOf(r)) && r.processed.toLocaleString() + "종 처리",
+  r.screen && !live?.has(keyOf(r)) && (r.screen.docked === 0 ? "도킹 미실행" :
+    Number.isInteger(r.screen.completed) && "통과 포즈가 있는 포켓 " + r.screen.completed + "개"),
   "작업 #" + r.id.slice(0,6),
 ].filter(Boolean).join(" · ");
 const fullId = r => "실행 ID " + r.id + (r.version ? " · 라이브러리 " + r.version : "");
@@ -202,7 +204,7 @@ async function refreshRecords() {
       // must still be rejected if another tab saved a different note.
       const editing = dirty.has(row.card.querySelector("form")) || row.card.querySelector("details").open;
       if (!editing && (item.revision > row.r.revision || item.note_unavailable !== row.r.note_unavailable)) return {r:item};
-      for (const field of ["status","sid","pocket","report","processed","gene","context_review","original_report"]) row.r[field] = item[field];
+      for (const field of ["status","sid","pocket","report","processed","gene","context_review","original_report","screen","quality_caption"]) row.r[field] = item[field];
       showStatus(row.r,row.card);
       return row;
     });
@@ -273,7 +275,7 @@ function addActions(container, record) {
     saving.textContent = "보고서 저장 중…";
     container.append(saving);
   } else if (record.report) {
-    action(container, record.report === "failed" ? "보고서 다시 만들기" : record.original_report ? "구조 검토 보고서 만들기" : "보고서 만들기", async button => {
+    action(container, record.report === "failed" ? "보고서 다시 만들기" : record.original_report ? "새 보고서 만들기" : "보고서 만들기", async button => {
       button.textContent = "저장 중…";
       try {
         const data = await request(path, {});

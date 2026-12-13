@@ -366,10 +366,12 @@ class QueueTests(unittest.TestCase):
             "vina": {"exhaustiveness": 1},
             "comparison": {"stopped": True},
         }
-        view = {"job": job, "accession": req["accession"], "pocket_id": 12}
+        view = {"job": job, "accession": req["accession"], "pocket_id": 12, "sid": "abcd"}
         (folder / "request.json").write_text(json.dumps(req))
         (folder / "result.json").write_text(json.dumps(info))
         with patch.object(reports, "JOBS", self.root):
+            with self.assertRaises(ValueError):
+                reports.workbench_bundle(job, dict(view, sid="other"))
             blob = reports.workbench_bundle(job, view)
         with ZipFile(BytesIO(blob)) as archive:
             base = f"PocketDock-P00533-{job}"

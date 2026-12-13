@@ -13,6 +13,8 @@
     <script defer src="/static/viewer.js"></script>
     <link rel="stylesheet" href="/static/preflight.css" />
     <script defer src="/static/preflight.js"></script>
+    <link rel="stylesheet" href="/static/result-split.css" />
+    <script defer src="/static/result-split.js"></script>
     <script defer src="/static/app.js"></script>
   <script defer src="/static/settings.js"></script>
 </head>
@@ -199,6 +201,10 @@
       <section class="card results" id="results" tabindex="-1" hidden>
         <h2 id="resultTitle">도킹 결과</h2>
         <div id="resultBody" aria-live="polite"></div>
+        <div id="workComparison" data-result-split hidden>
+        <div id="candidatePane"></div>
+        <div id="posePane">
+        <p id="selectedCaption" class="candidate-caption" role="status"></p>
         <button type="button" class="textbtn" id="boxToggle" aria-pressed="false" hidden>탐색 범위 보기</button>
         <div id="bestStage" class="stage" hidden>
           <div id="bestViewer"></div>
@@ -207,6 +213,9 @@
         <p class="viewer-gestures">
           휠로 확대·축소 · 오른쪽 드래그로 이동 · 왼쪽 드래그로 회전
         </p>
+        <div id="selectionDetails"></div>
+        </div>
+        </div>
       </section>
       <footer>
         <span>PocketDock</span>

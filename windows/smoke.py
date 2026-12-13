@@ -23,7 +23,7 @@ def check(root):
 
         if Preferences().threads(8) != 4:
             raise RuntimeError("Unexpected CPU default")
-        for asset in ("preflight.js", "preflight.css", "receptor-context.js", "receptor-context.css", "settings.js", "evaluation-queue.js", "workbench-report.html", "workbench-report.js"):
+        for asset in ("result-split.js", "result-split.css", "preflight.js", "preflight.css", "receptor-context.js", "receptor-context.css", "settings.js", "evaluation-queue.js", "workbench-report.html", "workbench-report.js"):
             if not (root / "static" / asset).is_file():
                 raise RuntimeError(f"Missing {asset}")
         for module in (app, receptor_context, evaluation_worker, catalog, screening, structures):

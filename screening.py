@@ -16,6 +16,7 @@ import requests
 
 import pocket_policy
 from catalog import connect
+from interactions import contact_report
 from docking import dock_site, finish, prepare_receptor, state
 from pose_rmsd import pose_dispersion
 from quality import (
@@ -143,9 +144,9 @@ def candidate_identity(folder, accession, entry):
                 sid=entry["sid"], kind=entry["kind"], energy=entry["energy"])
 
 
-def save_candidate(folder, accession, entry, pdb, selection, vina, pose):
+def save_candidate(folder, accession, entry, pdb, selection, vina, pose, interactions=None):
     view = dict(candidate_identity(folder, accession, entry), structure=pdb,
-                selection=selection, vina=vina, pose=pose, source="original")
+                selection=selection, vina=vina, pose=pose, source="original", interactions=interactions)
     raw = json.dumps(view, allow_nan=False).encode()
     entry["view_sha256"] = hashlib.sha256(raw).hexdigest()
     (folder / "candidate_views" / f"{entry['id']}.json").write_bytes(raw)
@@ -377,7 +378,14 @@ def screen(folder, req, diameter, *, candidate_rows=None, batch_progress=None):
                 dropped = top.pop()
                 (views / f"{dropped['id']}.json").unlink(missing_ok=True)
             if entry in top:
-                save_candidate(folder, req["accession"], entry, pdb, geo["selection"], result["vina"], pose)
+                contacts = None
+                if batch_progress is None:
+                    try:
+                        contacts = contact_report(work)
+                    except (OSError, ValueError):
+                        pass  # Keep a valid pose even if contact analysis is unavailable.
+                save_candidate(folder, req["accession"], entry, pdb, geo["selection"],
+                               result["vina"], pose, contacts)
             if best is None or (score, row["id"]) < (
                 best["energies"][0],
                 best["pocket"]["id"],

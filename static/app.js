@@ -80,8 +80,7 @@ function modeInfo() {
         : "▷  선택한 포켓 도킹";
 }
 function placeResults(isAuto) {
-  if (isAuto && automatic() && !$("workspace").hidden) $("autoOutput").append($("results"));
-  else $("manualOutput").append($("results"));
+  $("manualOutput").append($("results"));
 }
 let submitting = false,
   progressStart = 0,
@@ -739,9 +738,9 @@ function fileLink(id, filename, label) {
   link.download = filename;
   return link;
 }
-async function showInteractions(body, id, stamp, saved) {
+async function showInteractions(body, id, stamp, saved, representative = true) {
   const section = el("section", "", "contact-report");
-  section.append(el("h3", "대표 포즈의 잔기 접촉"));
+  section.append(el("h3", representative ? "대표 포즈의 잔기 접촉" : "선택한 포즈의 잔기 접촉"));
   body.append(section);
   try {
     const r =
@@ -835,7 +834,7 @@ async function showInteractions(body, id, stamp, saved) {
       el("summary", "계산 기준과 해석"),
       el(
         "p",
-        "도킹에 사용한 수용체 전체에서 대표 포즈(저장 포즈 1)의 중원자 간 거리 4.5 Å 이내를 접촉으로 셉니다. 접촉 포즈 수는 같은 수용체에 저장된 포즈 중 해당 잔기와 접촉한 개수입니다. 용액에서의 점유율이나 결합력을 뜻하지 않습니다.",
+        "도킹에 사용한 수용체 전체에서 선택한 포켓의 첫 포즈와 수용체의 중원자 간 거리 4.5 Å 이내를 접촉으로 셉니다. 접촉 포즈 수는 같은 수용체에 저장된 포즈 중 해당 잔기와 접촉한 개수입니다. 용액에서의 점유율이나 결합력을 뜻하지 않습니다.",
       ),
       el(
         "p",
@@ -846,7 +845,8 @@ async function showInteractions(body, id, stamp, saved) {
         "중원자 간 거리가 두 원자의 반데르발스 반지름 합의 75% 미만이면 입체 충돌 경고로 집계합니다. 같은 화합물의 실험 결합 포즈와 대응 원자가 있어야 RMSD로 실험 자세 재현성을 평가할 수 있습니다.",
       ),
     );
-    section.append(method, fileLink(id, "interactions.json", "잔기 접촉 JSON"));
+    section.append(method);
+    if (representative) section.append(fileLink(id, "interactions.json", "대표 포즈 잔기 접촉 JSON"));
   } catch (e) {
     if (stamp === resultVersion)
       section.append(
@@ -939,52 +939,18 @@ async function showRepresentative(id, stamp, record, job) {
     w = job.winner;
   if (info.accession !== record.acc || info.pocket.id !== w.id || info.pocket.sid !== w.sid)
     throw Error("저장한 대표 구조가 실행 기록과 일치하지 않습니다.");
-  body.prepend(
-    el(
-      "h3",
-      runLabel(record) +
-        " · " +
-        w.sid.toUpperCase() +
-        " · " +
-        w.energy.toFixed(2) +
-        " kcal/mol",
-      "winner",
-    ),
-  );
-  const site =
-    w.method === "BioLiP2"
-      ? "실험 관찰 리간드 " + w.label
-      : "예측 포켓 " + w.method + " · " + w.label;
-  body.append(
-    el("p", w.kind + " · " + site + " · " + info.structure_title, "note"),
-    el(
-      "p",
-      "완료된 후보 중 가장 낮은 Vina 점수입니다. 결합력과 효능은 실험으로 확인하세요.",
-      "note",
-    ),
-  );
-  if (info.quality) {
-    const q = info.quality;
-    const measure =
-      w.kind === "AF2"
-        ? "포켓 평균 pLDDT " + q.mean_plddt
-        : "해상도 " + q.resolution + " Å";
-    body.append(
-      el(
-        "p",
-        measure +
-          " · 표적 잔기 " +
-          q.target_contacts +
-          "개와 접촉 · 포켓 4.5 Å 이내 리간드 중원자 " +
-          Math.round(q.pocket_contact_fraction * 100) +
-          "%",
-        "note",
-      ),
-    );
-    if (q.removed_overlap && !info.receptor_context)
-      body.append(el("p", "대표 포즈와 위치가 겹치는 제거 성분 · " + q.removed_overlap, "note"));
-  }
-  void showInteractions(body, id, stamp, info.interactions);
+  const evidence = el("details","");
+  evidence.append(el("summary", "평가 내역과 대표 포즈 정보"), ...body.children,
+    el("p", [w.kind, w.sid.toUpperCase(), "#" + w.id, info.structure_title].filter(Boolean).join(" · "), "note"));
+  const q = info.quality;
+  if (q) evidence.append(el("p", [
+    w.kind === "AF2" ? "포켓 평균 pLDDT " + q.mean_plddt : "해상도 " + q.resolution + " Å",
+    "표적 접촉 잔기 " + q.target_contacts + "개",
+    "포켓 4.5 Å 이내 리간드 중원자 " + Math.round(q.pocket_contact_fraction * 100) + "%",
+    q.removed_overlap && !info.receptor_context && "제거 성분 겹침 · " + q.removed_overlap,
+  ].filter(Boolean).join(" · "), "note"));
+  body.append(el("h3", runLabel(record), "winner"),
+    el("p", "통과한 포즈 중 Vina 점수가 가장 낮은 후보가 대표입니다. 점수는 같은 구조와 포켓에서 비교하세요.", "note"), evidence);
   if (job.screen.stopped)
     body.append(el("p", "중단 시점까지의 부분 결과입니다."));
   const details = document.createElement("details");
@@ -1001,7 +967,7 @@ async function showRepresentative(id, stamp, record, job) {
     el("th", "포즈 간 RMSD 중앙값 (Å)"),
   );
   table.className = "candidate-table";
-  const caption = el("p", "", "candidate-caption");
+  const caption = $("selectedCaption");
   caption.setAttribute("role", "status");
   let request;
   async function selectCandidate(row) {
@@ -1009,7 +975,12 @@ async function showRepresentative(id, stamp, record, job) {
     const controller = new AbortController();
     request = controller;
     const current = () => stamp === resultVersion && request === controller;
-    const name = row.sid.toUpperCase() + " · " + row.method + " " + row.label;
+    const representative = row.id === w.id;
+    const name = [representative ? "대표" : "선택", row.sid.toUpperCase(), "포켓 #" + row.id,
+      row.energy.toFixed(2) + " kcal/mol"].join(" · ");
+    const detail = $("selectionDetails");
+    detail.replaceChildren();
+    $("bestContext").replaceChildren();
     for (const button of table.querySelectorAll("button")) {
       button.setAttribute(
         "aria-pressed",
@@ -1024,8 +995,15 @@ async function showRepresentative(id, stamp, record, job) {
         signal: controller.signal,
       });
       if (!current()) return;
-      if (data.pocket_id !== row.id)
+      if (data.pocket_id !== row.id || (data.job && data.job !== id) ||
+          (data.accession && data.accession !== record.acc) || (data.sid && data.sid !== row.sid) ||
+          (data.kind && data.kind !== row.kind) || (data.energy != null && data.energy !== row.energy))
         throw Error("선택한 후보와 좌표가 일치하지 않습니다.");
+      if (representative || data.interactions) {
+        void showInteractions(detail, id, stamp, data.interactions || info.interactions, representative);
+      } else {
+        detail.append(el("p","이 후보의 잔기 접촉 기록이 없습니다.", "note"));
+      }
       drawSavedView({...data, vina: data.vina ?? (row.id === w.id && data.source === "original" ? info.vina : null)});
       const description =
         data.source === "catalog"
@@ -1052,9 +1030,11 @@ async function showRepresentative(id, stamp, record, job) {
       "aria-label",
       r.sid.toUpperCase() + " " + r.method + " " + r.label + " 구조 보기",
     );
-    tr.insertCell().append(button);
+    const cell = tr.insertCell();
+    cell.append(button);
+    if (r.id === w.id) cell.append(el("small", "대표"));
     tr.onclick = () => selectCandidate(r);
-    tr.insertCell().textContent = r.method + " · " + r.label;
+    tr.insertCell().append(r.method + " " + r.label, el("small", "#" + r.id));
     tr.insertCell().textContent = r.energy.toFixed(2);
     const rmsd = tr.insertCell();
     if (Number.isFinite(r.pose_rmsd_median_A)) {
@@ -1078,13 +1058,13 @@ async function showRepresentative(id, stamp, record, job) {
       "note",
     ),
   );
-  body.append(
+  $("candidatePane").append(
     details,
     fileLink(id, "result.zip", "대표 결과 ZIP"),
     fileLink(id, "comparison.csv", "시도 내역 CSV"),
     fileLink(id, "poses.pdbqt", "대표 도킹 포즈"),
-    caption,
   );
+  $("workComparison").hidden = false;
   await selectCandidate(w);
 }
 async function observe(id) {
@@ -1095,6 +1075,8 @@ async function observe(id) {
   const body = $("resultBody");
   const record = records.find((r) => r.id === id);
   body.replaceChildren(el("p", "저장된 실행 확인 중…"));
+  $("workComparison").hidden = true;
+  for (const key of ["candidatePane","selectedCaption","selectionDetails","bestContext"]) $(key).replaceChildren();
   $("boxToggle").hidden = true;
   bestViewer?.removeAllModels();
   if (poseModel && viewer) {
@@ -1228,7 +1210,7 @@ async function observe(id) {
         ),
       );
     }
-    void showInteractions(body, id, stamp);
+    void showInteractions($("selectionDetails"), id, stamp);
     for (const [file, label] of [
       ["result.zip", "도킹 원본 ZIP"],
       ["poses.pdbqt", "도킹 포즈 (.pdbqt)"],
@@ -1244,8 +1226,11 @@ async function observe(id) {
         view.sid.toUpperCase() !== record.sid.toUpperCase())
       throw Error("실행 기록과 좌표 식별자가 일치하지 않습니다.");
     $("manualView").hidden = true;
+    $("candidatePane").append(...Array.from(body.children).slice(1));
+    $("selectedCaption").textContent = view.sid.toUpperCase() + " · 포켓 #" + view.pocket_id + " · 포즈 1 · " + job.energies[0].toFixed(2) + " kcal/mol";
+    $("workComparison").hidden = false;
     drawSavedView({...view, pose:true});
-    body.append(el("p", [view.accession, view.sid.toUpperCase(), "포켓 #" + view.pocket_id, "저장 포즈 1"].join(" · "), "note"));
+
   } catch (e) {
     if (stamp === resultVersion) {
       $("boxToggle").hidden = true;

@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from fastapi import HTTPException
 
+import analysis_reports
 import app
 import catalog
 import preflight
@@ -38,6 +39,11 @@ class PreflightTests(TestCase):
         db.executemany("INSERT INTO pockets VALUES (?,?,?,?,?,?,?,?)", rows)
         db.commit()
         db.close()
+
+    def test_missing_preflight_is_not_an_automatic_pass(self):
+        with self.assertRaises(HTTPException) as failure:
+            preflight.require_pass({"pockets": 4})
+        self.assertEqual(failure.exception.status_code, 503)
 
     def test_count_once_and_block_before_submission(self):
         info = app.coverage("Q02413")
@@ -80,3 +86,39 @@ class PreflightTests(TestCase):
             {"catalog_passed": 2, "docked": 2}, {"stopped": True}
         ]}
         self.assertEqual(len(messages), 6)
+
+
+class ComparisonReportTests(TestCase):
+    def test_saved_contacts_do_not_cross_candidates_or_follow_tampered_views(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        (folder / "candidate_views").mkdir()
+        best = dict(id=10, sid="test", kind="PDB", energy=-5.0, method="prank", label="A")
+        second = dict(best, id=20, sid="test2", energy=-4.0)
+        third = dict(best, id=30, sid="test3", energy=-3.0)
+        req = {"accession": "O60885"}
+        info = dict(pocket=best, energies=[-5.0], comparison=dict(top=[best, second, third]),
+                    interactions={"residues": ["one"], "clash_pairs": 0})
+        contacts = {"residues": ["two", "three"], "clash_pairs": 1}
+        screening.save_candidate(folder, req["accession"], second, "pdb2", [], {},
+                                 "REMARK VINA RESULT: -4.000", contacts)
+        winner = {"pocket_id": 10}
+
+        def export():
+            return analysis_reports.comparison_views(folder, req, info, winner)
+
+        with patch.object(analysis_reports, "first_pose_sdf", return_value="sdf"), \
+                patch.object(analysis_reports, "describe", return_value={}):
+            rows = export()
+            self.assertEqual(rows[0]["interactions"], info["interactions"])
+            self.assertEqual(rows[1]["interactions"], contacts)
+            self.assertIn("error", rows[2])
+            self.assertNotIn("interactions", rows[2])
+            path = folder / "candidate_views" / "20.json"
+            path.write_bytes(path.read_bytes() + b" ")
+            row = export()[1]
+            self.assertIn("error", row)
+            self.assertNotIn("pose_sdf", row)
+            self.assertNotIn("interactions", row)
+            info["comparison"]["top"].append(third)
+            with self.assertRaisesRegex(ValueError, "중복"):
+                export()

@@ -67,7 +67,9 @@ def _summary(accession, revision, released):
 def require_pass(info):
     if not info["pockets"]:
         raise HTTPException(404, "이 표적에 등록된 포켓이 없습니다.")
-    if not info.get("passed", info["pockets"]):
+    if "passed" not in info:
+        raise HTTPException(503, "사전 검사 결과를 확인할 수 없습니다. 표적을 다시 선택하세요.")
+    if not info["passed"]:
         why = " · ".join(f"{r['reason']} {r['count']}개" for r in info["reasons"])
         raise HTTPException(422, f"후보 {info['pockets']}개 중 사전 통과 0개. 도킹을 시작하지 않았습니다. {why}")
 

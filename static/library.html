@@ -18,6 +18,8 @@
     <script defer src="/static/vendor/3Dmol-min.js"></script>
     <script defer src="/static/viewer.js"></script>
     <script defer src="/static/preflight.js"></script>
+    <link rel="stylesheet" href="/static/result-split.css" />
+    <script defer src="/static/result-split.js"></script>
     <script defer src="/static/library.js"></script>
   <script defer src="/static/settings.js"></script>
 </head>
@@ -342,7 +344,7 @@
             </div>
             <p id="representativeNote" class="note" hidden>표에는 대표 포즈 점수가 표시됩니다. 구조와 포켓 번호가 같은 화합물끼리 비교하세요.</p>
             <p id="validation" class="note"></p>
-            <div class="result-workspace">
+            <div class="result-workspace" data-result-split>
               <section class="result-list" aria-label="화합물 결과 목록">
                 <div id="resultPocketField" hidden>
                   <label for="resultPocket">대표 구조와 포켓</label>

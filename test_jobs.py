@@ -71,7 +71,7 @@ class SubmissionTests(TestCase):
             TemporaryDirectory() as tmp,
             patch.multiple(app, JOBS=Path(tmp), queue=queue, slots=BoundedSemaphore(6), pending={}),
             patch.object(app, "worker", worker),
-            patch.object(app, "coverage", return_value={"pockets": 1}),
+            patch.object(app, "coverage", return_value={"pockets": 1, "passed": 1}),
         ):
             try:
                 active = submit()
@@ -128,7 +128,7 @@ class SubmissionTests(TestCase):
             patch.multiple(
                 app, JOBS=Path(tmp), queue=queue, slots=BoundedSemaphore(1), pending={}
             ),
-            patch.object(app, "coverage", return_value={"pockets": 1}),
+            patch.object(app, "coverage", return_value={"pockets": 1, "passed": 1}),
             ThreadPoolExecutor(max_workers=4) as clients,
         ):
             ids = list(clients.map(lambda _: app.submit(request)["id"], range(8)))
@@ -166,7 +166,7 @@ class SubmissionTests(TestCase):
             patch.multiple(
                 app, JOBS=Path(tmp), queue=queue, slots=BoundedSemaphore(1), pending={}
             ),
-            patch.object(app, "coverage", return_value={"pockets": 1}),
+            patch.object(app, "coverage", return_value={"pockets": 1, "passed": 1}),
         ):
             with (
                 patch.object(app, "state", side_effect=OSError("disk full")),

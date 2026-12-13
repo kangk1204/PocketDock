@@ -19,6 +19,9 @@ import library_api
 import library_report
 import projects
 from docking import JOBS
+from pose_rmsd import first_pose_sdf
+from receptor_context import describe
+from screening import read_candidate
 from library_excel import append_row, review_rows, review_sheet
 from runtime_paths import DATA, VERSION
 
@@ -31,8 +34,12 @@ log = logging.getLogger(__name__)
 
 def destination(kind, job, *, original=False):
     # Keep old downloads available when a user requests an annotated copy.
-    variant = "" if original else "review1-"
-    return REPORTS / f"PocketDock-{kind}-{variant}{UUID(job).hex}.zip"
+    suffix = UUID(job).hex + ".zip"
+    if original:
+        previous = REPORTS / f"PocketDock-{kind}-review1-{suffix}"
+        if previous.is_file():
+            return previous
+    return REPORTS / f"PocketDock-{kind}-{'review2-' if not original else ''}{suffix}"
 
 
 def status(kind, job):
@@ -45,6 +52,37 @@ def status(kind, job):
     return "failed" if path.with_suffix(".error").exists() else "absent"
 
 
+def comparison_views(folder, req, info, winner):
+    # Only include coordinates bound to this job, pocket and archived energy.
+    items = []
+    for entry in (info.get("comparison") or {}).get("top", []):
+        choice = dict(pocket_id=entry["id"], sid=entry["sid"], energy=entry["energy"],
+                      method=entry["method"], label=entry["label"],
+                      winner=entry["id"] == winner["pocket_id"])
+        if choice["winner"]:
+            if choice["sid"] != info["pocket"]["sid"] or choice["energy"] != info["energies"][0]:
+                raise ValueError("대표 점수 또는 구조가 일치하지 않습니다.")
+            choice["interactions"] = info.get("interactions")
+        elif not entry.get("view_sha256"):
+            choice["error"] = "이전 실행 · 검증 가능한 좌표가 없습니다."
+        else:
+            try:
+                saved = read_candidate(folder, req["accession"], entry)
+                choice.update(structure=saved["structure"], selection=saved["selection"],
+                              pose_sdf=first_pose_sdf(saved["pose"]),
+                              interactions=saved.get("interactions"),
+                              receptor_context=describe(saved["structure"], saved["selection"],
+                                                        entry, saved["pose"]))
+            except (KeyError, TypeError, OSError, ValueError):
+                choice["error"] = "저장된 후보와 좌표를 대조할 수 없습니다."
+        items.append(choice)
+    if len({c["pocket_id"] for c in items}) != len(items):
+        raise ValueError("중복된 후보 포켓이 있습니다.")
+    if items and sum(c["winner"] for c in items) != 1:
+        raise ValueError("대표 포켓을 확인하지 못했습니다.")
+    return items
+
+
 def workbench_bundle(job, view):
     folder = JOBS / job
     req = json.loads((folder / "request.json").read_text())
@@ -53,6 +91,7 @@ def workbench_bundle(job, view):
         view["job"] != job
         or view["accession"] != req["accession"]
         or view["pocket_id"] != info["pocket"]["id"]
+        or view["sid"] != info["pocket"]["sid"]
     ):
         raise ValueError("결과와 입력을 확인하세요.")
     site = info["pocket"]
@@ -91,6 +130,7 @@ def workbench_bundle(job, view):
     ]
     if (info.get("quality") or {}).get("removed_overlap"):
         values.append(("대표 포즈와 위치가 겹치는 제거 성분", info["quality"]["removed_overlap"]))
+    candidates = comparison_views(folder, req, info, view)
     book = Workbook()
     sheet = book.active
     sheet.title = "실행 정보"
@@ -104,9 +144,24 @@ def workbench_bundle(job, view):
     review = review_sheet(book)
     review_rows(review, projects.ligand_label(req), job, site["sid"], site["id"], view.get("receptor_context"))
     review.auto_filter.ref = review.dimensions
-    for ws in (sheet, scores, review):
+    if candidates:
+        alternatives = book.create_sheet("후보별 결과")
+        append_row(alternatives, ["구분", "구조", "포켓 ID", "방법", "포켓 이름", "Vina (kcal/mol)",
+                                  "접촉 잔기 수", "충돌 경고", "3D 좌표"])
+        for c in candidates:
+            contacts = c.get("interactions")
+            append_row(alternatives, ["대표" if c["winner"] else "비교", c["sid"].upper(),
+                                     c["pocket_id"], c["method"], c["label"], c["energy"],
+                                     len(contacts["residues"]) if contacts else None,
+                                     contacts["clash_pairs"] if contacts else None,
+                                     c.get("error", "저장됨")])
+        alternatives.auto_filter.ref = alternatives.dimensions
+        for col in "ABCDEFGH":
+            alternatives.column_dimensions[col].width = 19
+        alternatives.column_dimensions["I"].width = 48
+    for ws in book.worksheets:
         ws.column_dimensions["A"].width = 32
-        if ws is not review:
+        if ws in (sheet, scores):
             ws.column_dimensions["B"].width = 76
         ws.freeze_panes = "A2"
         for cell in ws[1]:
@@ -116,7 +171,8 @@ def workbench_bundle(job, view):
     book.save(xlsx)
     html = library_report.standalone(
         "workbench-report.html",
-        {"view": view, "facts": values, "energies": info["energies"]},
+        {"view": view, "compound": projects.ligand_label(req), "facts": values, "energies": info["energies"], "candidates": candidates,
+         "interactions": info.get("interactions")},
         ["library-pose.js", "workbench-report.js"],
     )
     stream = BytesIO()

@@ -76,7 +76,9 @@ def workbench(folder: Path):
         submitted = (folder / "request.json").stat().st_mtime
     if not isinstance(site, dict):
         raise ValueError("저장된 포켓 정보를 읽을 수 없습니다.")
-    return dict(kind="workbench", quality_caption=pocket_policy.caption(req), **pocket_policy.fields(req),
+    screen = state.get("screen")
+    counts = {k: screen.get(k) for k in ("catalog_passed", "docked", "completed")} if isinstance(screen, dict) else None
+    return dict(kind="workbench", screen=counts, quality_caption=pocket_policy.caption(req), **pocket_policy.fields(req),
                 context_review=int(review), ligand_label=ligand_label(req), id=folder.name, name=req["accession"], acc=req["accession"],
                 mode=req.get("mode", "manual"), status=state["status"], date=1000 * library_runs.timestamp(submitted), sid=site.get("sid") or "—",
                 pocket=req.get("pocket") or site.get("id"), version=None)

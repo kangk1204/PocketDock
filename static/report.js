@@ -71,7 +71,7 @@
     summary.hidden = !view;
     summary.textContent = view ? poseText(view, selection.metrics) : "";
     if (!view) return message(selection.status === "unsearched" ? "아직 탐색하지 않은 화합물입니다." :
-      states[selection.status] + " · 저장된 통과 포즈가 없습니다.");
+      [states[selection.status], selection.detail || "저장된 통과 포즈가 없습니다."].join(" · "));
     if (view.error) return message(view.error);
     const pocket = data.sites[view.site];
     message("3D 포즈를 준비하고 있습니다…");

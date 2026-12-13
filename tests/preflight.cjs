@@ -100,3 +100,48 @@ test("A late preflight cannot enable a different protein",async t=>{
   assert.equal(await page.locator(".pf-counts").count(),0);
   assert.deepEqual(errors,[]);
 });
+
+test("Offline report keeps the last selected candidate, clears missing values and resizes",async t=>{
+  const fs = require("node:fs");
+  const local = name=>path.join(__dirname,"../static",name);
+  const {page,errors}=await fixture(t);
+  await page.setContent(fs.readFileSync(local("workbench-report.html"),"utf8"));
+  await page.addStyleTag({path:local("result-split.css")});
+  await page.addScriptTag({path:local("result-split.js")});
+  await page.evaluate(()=>{
+    const data = document.createElement("script");
+    data.id="data";
+    data.type="application/json";
+    const best = {sid:"AAA",pocket_id:11,accession:"O60885",energy:-6,winner:true};
+    data.textContent=JSON.stringify({facts:[],view:best,compound:"Ligand X",energies:[-6],
+      interactions:{residues:[1,2,3],clash_pairs:0}, candidates:[best,
+        {sid:"BBB",pocket_id:22,energy:-5,interactions:{residues:[1],clash_pairs:2}},
+        {sid:"CCC",pocket_id:33,energy:-4,error:"좌표 미기록"}]});
+    document.body.append(data);
+    window.setPoseVisible=on=>{document.getElementById("libraryViewer").hidden=!on;};
+    window.drawLibraryPose=async(item,acc,current)=>{
+      if(item.winner) await new Promise(resolve=>{window.resolveFirst=resolve;});
+      if(current()) document.getElementById("libraryViewer").textContent=String(item.pocket_id);
+    };
+  });
+  await page.addScriptTag({path:local("workbench-report.js")});
+  await page.locator("#choices button").nth(1).click();
+  await page.evaluate(()=>window.resolveFirst());
+  assert.equal(await page.textContent("#libraryViewer"),"22");
+  assert.equal(await page.textContent("#compound"),"Ligand X");
+  assert.match(await page.textContent("#picked"),/BBB.*#22.*-5.00/);
+  assert.match(await page.textContent("#contacts"),/1개.*2쌍/);
+  await page.locator("#choices button").last().click();
+  assert.equal(await page.textContent("#notice"),"좌표 미기록");
+  assert.match(await page.textContent("#contacts"),/미기록/);
+  assert.ok(await page.isHidden("#libraryViewer"));
+  const divider = page.getByRole("separator");
+  for (const [key,expected] of [["Home","35"],["ArrowRight","37"],["End","60"],["Enter","45"]]){
+    await divider.press(key);
+    assert.equal(await divider.getAttribute("aria-valuenow"),expected);
+  }
+  await page.setViewportSize({width:390,height:844});
+  assert.ok(await divider.isHidden());
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.deepEqual(errors,[]);
+});

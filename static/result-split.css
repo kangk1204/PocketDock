@@ -1,0 +1,40 @@
+[data-result-split] {
+  display:grid; grid-template-columns:minmax(0,var(--list-size,45fr)) 22px minmax(0,var(--viewer-size,55fr));
+  gap:0; align-items:start; min-width:0;
+}
+[data-result-split] > * { min-width:0; overflow-wrap:anywhere }
+.pose-divider { position:relative; align-self:stretch; cursor:col-resize; touch-action:none; user-select:none }
+.pose-divider::before { content:""; position:absolute; width:2px; left:10px; top:0; bottom:0; background:#d6e3de }
+.pose-divider::after { content:""; position:absolute; top:min(36%,190px); height:48px; left:8px; width:6px; background:#8bab9f; border-radius:6px }
+.pose-divider:hover::after,.pose-divider:focus-visible::after { background:#08776b }
+.pose-divider:focus-visible { outline:2px solid #08776b; border-radius:6px }
+#results { container-type:inline-size }
+#workComparison { margin-top:16px }
+#resultBody .winner { margin:8px 0; font-size:16px }
+#resultBody details { margin:8px 0 }
+#candidatePane details { border-top:0; margin:0; padding-top:4px }
+#candidatePane summary { font-size:15px }
+#candidatePane .candidate-table { width:100%; table-layout:fixed; margin:12px 0 }
+#candidatePane :is(th,td) { padding:10px 6px; font-size:13px; vertical-align:top; font-variant-numeric:tabular-nums }
+#candidatePane :is(th,td):nth-child(2) { width:31% }
+#candidatePane :is(th,td):nth-child(3) { white-space:nowrap; width:19% }
+#candidatePane .candidate-choice { padding:0; white-space:normal; overflow-wrap:anywhere }
+#candidatePane tr:has([aria-pressed="true"]) { background:#dff1ea }
+#candidatePane small { display:block; font-size:12px; color:#53706b }
+#candidatePane a { display:inline-block; font-size:14px; margin:0 12px 8px 0 }
+#posePane .candidate-caption { margin:0 0 8px; font-size:16px; color:#0a665b; font-weight:680 }
+#bestStage { height:clamp(320px,51vh,620px); margin-top:8px }
+#bestStage[hidden] ~ .viewer-gestures {display:none}
+#selectionDetails .contact-report { margin-top:12px }
+#selectionDetails table { table-layout:fixed; width:100% }
+#selectionDetails td, #selectionDetails th { padding:6px; white-space:normal; overflow-wrap:anywhere }
+#selectionDetails .contact-metrics {grid-template-columns:repeat(auto-fit,minmax(100px,1fr))}
+@container (max-width:840px) {
+  #workComparison { grid-template-columns:minmax(0,1fr); gap:16px }
+  #workComparison .pose-divider { display:none }
+}
+@media(max-width:900px) {
+  [data-result-split] { grid-template-columns:minmax(0,1fr); gap:16px }
+  .pose-divider { display:none }
+  #bestStage { height:320px }
+}
