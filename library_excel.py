@@ -12,6 +12,7 @@ from openpyxl.formatting.rule import CellIsRule
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+from excel_guide import add_guide
 from library_catalog import CATEGORIES, PROFILES
 from library_curation import ROUTES, LABELS
 from library_search import reportable_replay
@@ -143,9 +144,7 @@ def member_workbook(rows, *, version, category, profile, panel_size, excluded, q
             cell.font = Font(bold=True, color="FFFFFF")
             cell.fill = PatternFill("solid", fgColor="116D60")
         tab.row_dimensions[1].height = 24
-    stream = BytesIO()
-    book.save(stream)
-    return stream.getvalue()
+    return workbook_bytes(book)
 
 
 def archive_workbook(job, request, rows):
@@ -165,9 +164,7 @@ def archive_workbook(job, request, rows):
     append_row(note, ["개별 제품 재고 확인을 도입하기 전의 실행입니다. 처리한 화합물만 포함합니다."])
     append_row(note, ["실행 ID", job])
     append_row(note, ["실행 당시 설정", json.dumps(request, ensure_ascii=False)])
-    stream = BytesIO()
-    book.save(stream)
-    return stream.getvalue()
+    return workbook_bytes(book)
 
 
 def replay_summary(run):
@@ -483,26 +480,11 @@ def result_workbook(run, rows):
             append_row(info, [label, choice.get(key)])
     info.column_dimensions["A"].width = 23
     info.column_dimensions["B"].width = 100
-    guide = book.create_sheet("지표 설명")
-    for pair in [
-        ("지표", "해석"),
-        ("동일 포켓 순위", "같은 포켓에서 통과한 대표 포즈의 점수 순서입니다. 격리 건은 제외합니다."),
-        ("Vina", "도킹 예측 점수입니다. 서로 다른 구조·포켓의 순위를 실험 효능으로 해석하지 마세요."),
-        ("Vina LE", "대표 Vina 점수의 부호를 바꿔 입력 중원자 수로 나눈 값입니다. 작은 분자에 유리할 수 있습니다."),
-        ("동일 포켓 상대 점수", "같은 실행·구조·포켓에서 입력과 포즈가 일치한 통과 건만 사용합니다. (평균 − 대표 점수) ÷ 모집단 표준편차입니다. 표준편차가 0이면 비워 둡니다. 양수는 평균보다 낮은 Vina 점수를 뜻합니다."),
-        ("표준 필터 제외 사유", "느슨한 필터로 포함된 화합물이 같은 라이브러리 버전의 표준 필터에서 제외되는 이유입니다."),
-        ("구매 보류", "공급 구조와 입력 구조가 다르거나 확인되지 않았습니다."),
-        ("예측 물성", "logS는 예측 수용해도, QED는 약물 유사도, SA는 합성 난이도입니다."),
-        ("독성 우선 순위", "같은 구조·포켓·구조 검토 등급에서 독성 등급, 인체 사용 이력, 물성·구조 참고 수, Vina 순입니다."),
-        ("예측 모델", "RF와 HGB의 보정 예측값, 학습 구조와의 최대 Tanimoto 유사도, 경고 상태입니다. 인체 안전 확률이 아닙니다."),
-        ("독성 미평가", "시험 결과가 없으면 안전성을 판단할 수 없습니다."),
-    ]:
-        append_row(guide, pair)
-    for sheet in (products, excluded, guide):
+    for sheet in (products, excluded):
         sheet.freeze_panes = "B2"
         sheet.auto_filter.ref = sheet.dimensions
         for column in sheet.columns:
-            sheet.column_dimensions[column[0].column_letter].width = 90 if sheet is guide and column[0].column == 2 else 32
+            sheet.column_dimensions[column[0].column_letter].width = 32
     info.freeze_panes = "B2"
     info.sheet_view.showGridLines = False
     for key, value in info.iter_rows(min_row=2):
@@ -513,12 +495,16 @@ def result_workbook(run, rows):
         if sheet.max_row > 1:
             sheet.conditional_formatting.add(f"{column}2:{column}{sheet.max_row}",
                 CellIsRule(operator="equal", formula=['"구매 보류"'], fill=PatternFill("solid", fgColor="FFE1CE")))
-    book.active = info
     for sheet in book:
         sheet.row_dimensions[1].height = 25
         for cell in sheet[1]:
             cell.font = Font(bold=True, color="FFFFFF")
             cell.fill = PatternFill("solid", fgColor="16685E")
+    return workbook_bytes(book)
+
+
+def workbook_bytes(book):
+    add_guide(book)
     with BytesIO() as output:
         book.save(output)
         return output.getvalue()

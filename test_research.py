@@ -104,7 +104,9 @@ class ResearchTest(unittest.TestCase):
 
         row = dict(cid="id", name="=test", energy=None, status="failed", stage="a", detail="b")
         payload = archive_workbook("job", dict(version="old", accession="ACC"), [row])
-        sheet = load_workbook(BytesIO(payload)).active
+        book = load_workbook(BytesIO(payload))
+        self.assertEqual(book.active.title, "지표 설명")
+        sheet = book["보관 기록"]
         self.assertEqual(sheet["E2"].data_type, "s")
         self.assertIsNone(sheet["G2"].value)
 

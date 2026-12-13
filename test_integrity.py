@@ -394,7 +394,7 @@ class IntegrityTests(TestCase):
         self.assertIn("구조 검토", book.sheetnames)
         self.assertEqual([r["pocket_rank"] for r in rows], [1, None, 2, 3, None, None, None])
         self.assertTrue(rows[1]["offer"]["review"])
-        values = iter(book.worksheets[0].values)
+        values = iter(book["화합물별 결과"].values)
         headers = next(values)
         self.assertEqual(dict(book["실행 정보"].values)["공통 포켓 ID"], 42)
         self.assertEqual([r[1] for r in list(book["구조·포켓 비교"].values)[1:]], list("azbc"))

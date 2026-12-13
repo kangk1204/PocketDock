@@ -8,6 +8,10 @@ Choose the human target and check its UniProt ID. **포켓 후보** counts catal
 
 For DSG1 (Q02413), the current catalog has 14 candidates. Nine fail the predicted pocket score check and five more fail the mean pLDDT check. Zero pass, so no automatic docking runs. This gives no evidence about caffeine binding. Workbench lets you inspect an individual mapped pocket with **이 포켓 직접 선택**. Manual results skip the automatic quality checks. Library runs always use standard checks.
 
+## Reading the Excel file
+
+The first tab, **지표 설명** (Field guide), explains each field and how to read its values. Search for a field, then click the sheet name in the last column to jump to it. A blank means the value is unavailable or does not apply. When importing data, select the results sheet by name.
+
 ## One compound
 
 Open **연구노트** (Research notes). Under **실행 기록** (Run history), **전체** (All) shows both Workbench and Library runs. Choose **워크벤치** (Workbench) to see single-compound runs and select **결과 보기** (View results). A **pose** is the predicted position and orientation of the compound in a protein pocket. Check the protein and pocket IDs before comparing poses.
@@ -40,7 +44,7 @@ Expand **원본 구조 확인** after choosing a pocket. In the results, use **�
 
 The view covers components within 5 Å of the pocket and any others overlapping the pose within 1.8 Å. The comparison uses the first model, blank or A alternate locations and occupancy ≥ 0.5. A tied reference assignment is flagged for review. A nearby organic component may be an additive. The annotation does not change scores or establish competition. Missing evidence is marked **미평가** (unassessed).
 
-The **구조 검토** Excel sheet describes representative poses. The viewer follows the selected comparison pocket. In Research notes, **구조 검토 보고서 만들기** saves a separate annotated copy of an older report when the source files are available.
+The **구조 검토** Excel sheet describes representative poses. The viewer follows the selected comparison pocket. In Research notes, **새 보고서 만들기** saves a separate annotated copy of an older report when the source files are available.
 
 ## What the numbers mean
 

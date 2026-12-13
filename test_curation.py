@@ -258,7 +258,7 @@ class PanelTests(TestCase):
         kwargs = dict(options, excluded=True, held=True, grade="D")
         self.assertEqual(preview(**kwargs)["items"][0]["id"], "c")
         book = load_workbook(BytesIO(preview(**kwargs, export="xlsx").body))
-        headers, row = list(book.worksheets[0].values)
+        headers, row = list(book["화합물 목록"].values)
         values = dict(zip(headers, row, strict=True))
         self.assertEqual(values["독성 등급"], "D")
         self.assertEqual(values["판정"], "보류")

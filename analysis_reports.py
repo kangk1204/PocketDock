@@ -22,7 +22,7 @@ from docking import JOBS
 from pose_rmsd import first_pose_sdf
 from receptor_context import describe
 from screening import read_candidate
-from library_excel import append_row, review_rows, review_sheet
+from library_excel import append_row, review_rows, review_sheet, workbook_bytes
 from runtime_paths import DATA, VERSION
 
 REPORTS = DATA / "exports" / "reports"
@@ -36,10 +36,12 @@ def destination(kind, job, *, original=False):
     # Keep old downloads available when a user requests an annotated copy.
     suffix = UUID(job).hex + ".zip"
     if original:
-        previous = REPORTS / f"PocketDock-{kind}-review1-{suffix}"
-        if previous.is_file():
-            return previous
-    return REPORTS / f"PocketDock-{kind}-{'review2-' if not original else ''}{suffix}"
+        for prefix in ("review2-", "review1-", ""):
+            previous = REPORTS / f"PocketDock-{kind}-{prefix}{suffix}"
+            if previous.is_file():
+                return previous
+        return REPORTS / f"PocketDock-{kind}-{suffix}"
+    return REPORTS / f"PocketDock-{kind}-review3-{suffix}"
 
 
 def status(kind, job):
@@ -167,8 +169,7 @@ def workbench_bundle(job, view):
         for cell in ws[1]:
             cell.fill = PatternFill("solid", fgColor="116558")
             cell.font = Font(bold=True, color="FFFFFF")
-    xlsx = BytesIO()
-    book.save(xlsx)
+    xlsx = workbook_bytes(book)
     html = library_report.standalone(
         "workbench-report.html",
         {"view": view, "compound": projects.ligand_label(req), "facts": values, "energies": info["energies"], "candidates": candidates,
@@ -178,7 +179,7 @@ def workbench_bundle(job, view):
     stream = BytesIO()
     with ZipFile(stream, "w", ZIP_DEFLATED) as bundle:
         hashes = []
-        for extension, content in (("html", html), ("xlsx", xlsx.getvalue())):
+        for extension, content in (("html", html), ("xlsx", xlsx)):
             name = f"PocketDock-{req['accession']}-{job}.{extension}"
             hashes.append(f"{hashlib.sha256(content).hexdigest()}  {name}\n")
             bundle.writestr(name, content)
